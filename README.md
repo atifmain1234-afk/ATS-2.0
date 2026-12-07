@@ -1,1 +1,142 @@
-# Hackathon
+# ATS 2.0: Evidence-Based Recruitment and Placement Intelligence
+
+**Hackathon:** Campus & Industries | Build Smarter Ecosystems
+**Selected verticals:** Campus (student placement audits, faculty recruitment) and Industry (corporate hiring), served by one shared engine with two templates.
+
+**Live app:** _add your deployed URL here_  ·  **Repository:** _add your public GitHub URL here_
+
+> **Judges: open the app and click "Load Sample Hiring Batch".** The full workflow runs on fictional cached data with no API keys and no network.
+
+## 1. Problem
+
+Recruiters and placement officers screen large resume batches with keyword matching and opaque match percentages. These tools cannot tell the difference between a skill that is *listed*, a skill that is *demonstrated in a real project*, and a claim that is simply *impossible to check*. The result: inflated resumes pass, and capable people with non-traditional paths are filtered out.
+
+## 2. Target users
+
+Corporate recruiters and HR teams. University placement officers. Institutional recruitment committees (faculty hiring). Candidates never create accounts; the organization owns the workspace.
+
+## 3. Solution and innovation
+
+**Move from keyword matching to verifiable evidence.** ATS 2.0 connects each important resume claim to publicly observable evidence in the candidate's code and says plainly what is supported, partially supported, not found, contradicted, or impossible to verify. It never calls anyone dishonest because evidence is unavailable.
+
+- **Forensic claim verification.** Each finding has the original claim, one of five statuses, an explanation, cited file paths, a source excerpt, and explicit limitations. A dependency alone (for example `tensorflow` in `requirements.txt`) can never reach "Supported"; implementation code is required.
+- **Validated citations.** Every cited path must exist in the retrieved repository tree and every excerpt must really occur in the retrieved file. Anything that cannot be validated is dropped or downgraded to "Unable to Verify".
+- **Explainable scoring.** Each criterion shows its score and the basis for it. Human-assessed criteria (practical task, interview, demo class, credential checks) are shown as pending and excluded, never guessed.
+- **Claim-Evidence Consistency Score** with **evidence coverage** and **evidence confidence**. It describes how well checked claims match evidence; it is not an honesty detector.
+- **Repo-anchored interview questions** built from the candidate's own files.
+- **Human control.** Scores never decide. Outcomes (Shortlisted, Interview Scheduled, On Hold, Rejected, Selected) are logged with reviewer name, reasoning and timestamp.
+
+## 4. Core workflow
+
+Create vacancy → Configure rubric (weights must total exactly 100) → Upload resumes → Extract information → Verify claims → Evaluate evidence → Scorecards → Compare candidates → Human decision. A step tracker on the dashboard shows progress.
+
+**Templates (one shared engine):**
+- **Corporate:** vacancies with Software Engineering, Data and AI, or Business and Operations rubrics.
+- **Campus:** Student Placement Readiness (with cohort skill-gap analytics and a readiness distribution) and Faculty Recruitment (academic rubric: qualifications, publications, teaching, specialization, demo class, credential verification).
+
+## 5. Architecture
+
+```
+Browser (Next.js App Router, React)             Server (Next.js route handlers)
+ PDF parsing (pdfjs-dist, worker from CDN)       POST /api/extract  claim extraction (Gemini optional, rules fallback)
+ Profile extraction, scoring, scorecards         POST /api/verify   ONE repo per request -> GitHub REST API (static only)
+ Data store boundary (browser storage)           Validation: Zod, URL allow-list, size/request/time budgets, rate limit
+```
+
+Key modules: `lib/github.ts` (hardened GitHub client), `lib/verify.ts` (claim verification and citation validation), `lib/ai.ts` (Gemini, Zod, injection-safe prompts), `lib/scoring.ts` and `lib/rubrics.ts` (deterministic scoring and rubric validation), `lib/store.ts` (data-access boundary), `lib/sample.ts` (synthetic demo data).
+
+## 6. Technology stack
+
+Next.js 16 (App Router, `proxy.ts`) · React 19 · TypeScript · Tailwind CSS · Lucide React · Zod · Supabase Auth + Postgres (`@supabase/ssr`, versioned migrations in `supabase/migrations/`) · pdfjs-dist · GitHub REST API · Gemini API (optional) · Vitest + PGlite · ESLint · Vercel.
+
+## 7. Security measures
+
+| Risk | Control |
+|---|---|
+| Tenant isolation | Every organization table has row-level security. Access requires membership; roles are checked again on the server before every change. Organizations and memberships can only be created through validated database functions. Tested with two organizations. |
+| Sessions | Supabase Auth cookies, verified with `getClaims()` (JWT signature check) in `proxy.ts`; auth-cookie responses are marked uncacheable. Post-login redirects accept same-site paths only. |
+| Invitations | 256-bit single-use tokens; only a SHA-256 hash is stored; optional email binding; expiry up to 30 days; invite pages send no Referer. |
+| SSRF | Only `https://github.com/<owner>/<repo>` is accepted (no ports, credentials, other hosts, extra paths). API requests are built from validated owner/repo. Redirects are followed only to `api.github.com` over https. Repository content is never used as a URL to fetch. |
+| Running untrusted code | Never. Files are read as text. No scripts, builds or binaries are executed. |
+| Resource abuse | One repository per request; caps on files, bytes, request count and time; per-IP rate limits; configurable daily AI quota. |
+| Prompt injection | Resumes and repository text are untrusted data inside `<untrusted_document>` blocks that cannot be closed by their content. The system prompt forbids following instructions found in documents. Model output is Zod-validated, claims must be grounded in the resume, question anchors must be real files, and failures fall back to deterministic rules. The model never decides facts or outcomes. |
+| Fabricated evidence | Paths and excerpts are verified against the retrieved snapshot; invalid evidence cannot appear as verified. |
+| Secrets | `GITHUB_TOKEN` and `GEMINI_API_KEY` are server-side only. The Supabase secret key is not used at all. Gemini key is sent in a header, not a URL. `.env*` is git-ignored. |
+| Biased automation | No auto-rejection. AI-assistance signals are context only (no percentage, no deductions). Parser warnings are never penalised. |
+
+## 8. Demo instructions
+
+1. Open the app and click **Load Sample Hiring Batch** (or use the Candidates tab).
+2. Review the ranked candidates, then **Open scorecard** or **Forensic report** for any of them.
+3. Select two candidates and click **Compare candidates**.
+4. Record a **human decision** (name and reasoning required).
+5. Switch to the **Campus** template for placement analytics and the faculty vacancy.
+6. Try the Vacancies tab: change a weight so the total is not 100 and watch scoring pause.
+7. **Reset Demo** clears everything.
+
+The sample batch contains four fictional candidates (Genuine Builder, Resume Inflator, Non-Linear Career Switcher, Faculty Applicant). Their repositories do **not** exist on GitHub. Each is backed by a small synthetic snapshot bundled in the app, and every citation in the sample is verified against it by the test suite.
+
+## 9. Cached vs live
+
+| Feature | Mode |
+|---|---|
+| Staff accounts, organizations, members, roles, invitations | **Live Supabase** (when configured) |
+| Sample batch, scorecards, forensic reports, comparison | **Cached demonstration data** (no network) |
+| PDF/TXT resume parsing, profile extraction, scoring, rubric validation | **Live, in the browser** |
+| Forensic Lab and uploaded-resume repo analysis | **Live GitHub REST API** (needs GitHub availability; `GITHUB_TOKEN` recommended) |
+| Claim extraction and interview questions via Gemini | **Optional live**; deterministic rules when no key, on error, or on invalid output |
+
+## 10. Setup
+
+```bash
+npm install
+cp .env.example .env.local      # optional; leave Supabase values empty for demo-only mode
+npm run dev                     # http://localhost:3000
+npm test                        # unit, API, proxy and database (RLS) tests; no credentials needed
+npm run lint && npm run typecheck && npm run build
+```
+
+### Enabling organization accounts (Supabase)
+
+1. Create a Supabase project.
+2. Apply the migrations in `supabase/migrations/` (Supabase CLI: `npx supabase link --project-ref <ref>` then `npx supabase db push`; or paste each file, in order, into the SQL editor).
+3. Auth > URL Configuration: set **Site URL** to your deployment URL and add `https://<your-domain>/auth/confirm` and `http://localhost:3000/auth/confirm` to **Redirect URLs**.
+4. Email confirmation, choose one: keep it on and change the **Confirm signup** template link to `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email`; or turn it off for a demo deployment. The default Supabase mailer is heavily rate-limited, so for real use configure custom SMTP.
+5. Set the environment variables below in Vercel and **redeploy**.
+
+Without these variables the app runs as the public demo and the organization pages explain what is missing.
+
+## 11. Environment variables
+
+| Name | Where | Secret? | Purpose |
+|---|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | Vercel + `.env.local` | No (public) | Supabase project URL |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Vercel + `.env.local` | No (public; RLS limits it) | Publishable key (`sb_publishable_...`). A legacy anon key is accepted via `NEXT_PUBLIC_SUPABASE_ANON_KEY`. |
+| `NEXT_PUBLIC_SITE_URL` | Vercel | No | Optional canonical URL for email links |
+| `GITHUB_TOKEN` | Vercel (server only) | **Yes** | Raises GitHub API limit. Read-only, public repositories. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL`, `AI_ENABLED`, `AI_DAILY_CAP` | Vercel (server only) | Key: **Yes** | Optional AI assistance |
+
+The Supabase **secret / service_role key is not used** by this application. The app refuses to start if a secret key is placed in a public variable.
+
+## 12. Testing
+
+The Vitest suite covers: authentication redirects and API sign-in enforcement; role permissions; cross-organization isolation and RLS on a real Postgres engine (PGlite) with two organizations; app-vs-database permission parity for every role combination; GitHub URL validation (valid, bad host, malformed, ports, embedded credentials, SSRF targets); redirect blocking, 404, rate-limit and truncated-tree handling (mocked GitHub); citation and excerpt validation (real, missing, fabricated); implementation-vs-dependency verdicts; rubric weights (exactly 100, invalid values), score aggregation, maximum enforcement, missing evidence, vacancy isolation; Zod validation, prompt-injection handling, AI fallback, rate limit and quota; and the demo workflow running with the network disabled.
+
+## 13. Assumptions and limitations
+
+- Public GitHub repositories only. A private or missing repo is reported as inaccessible, not as a negative signal.
+- Verification is heuristic static analysis of a bounded sample of files. It shows code exists, not authorship, quality, or that it runs. Its purpose is to direct human attention and interview questions.
+- Uploads: text-based PDF (and plain TXT). Scanned PDFs are flagged for OCR but not processed. Only the first 8 pages are read.
+- Faculty credentials (publications, employment) live outside GitHub and are marked Unable to Verify with the suggested source (Scopus, ORCID, experience letters).
+- The live GitHub path was tested against a mocked API and the real server for URL rejection. It was not exercised against live GitHub from the build sandbox because of network limits there. The Gemini path was tested with mocked responses only (no live key was used).
+- Scoring weights and thresholds are sensible defaults a human organization should tune.
+
+## 14. Build status
+
+**Phase 1 (done, tested locally): authentication and multi-tenant organizations.** Staff sign up and sign in with email and password (Supabase Auth, cookie sessions refreshed in `proxy.ts`). They create organizations, invite colleagues with single-use links, switch organizations, and manage five roles (Owner, Admin, Recruiter, Reviewer, Viewer). Every rule is enforced twice: server-side checks before each mutation, and Postgres row-level security. Tenant isolation is proven by automated tests with two organizations (`tests/db/`). Live analysis APIs require sign-in when accounts are enabled.
+
+**Not built yet:** vacancies, candidates and evaluations are still stored in the browser (public demo) and move to the database in Phase 2, together with private resume storage and audit logs. DOCX, OCR and additional repository providers are later.
+
+## 15. Roadmap
+
+Supabase-backed workspaces with login, DOCX and OCR, commit-history growth analysis for career switchers, ORCID/Scopus verification for faculty.

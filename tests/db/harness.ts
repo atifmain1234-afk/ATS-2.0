@@ -1,0 +1,68 @@
+import { PGlite } from "@electric-sql/pglite";
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+
+/**
+ * Runs the REAL migration files on an in-process Postgres (PGlite).
+ * Supabase-provided pieces are stubbed minimally and faithfully:
+ *   - roles anon / authenticated
+ *   - auth.users, auth.uid() reading the JWT `sub` claim exactly like Supabase does
+ * Limits: Supabase Auth, PostgREST and Storage services are not running here. See docs/phase1-report.md.
+ */
+export const MIGRATIONS_DIR = path.resolve(__dirname, "../../supabase/migrations");
+
+const SUPABASE_STUBS = `
+create role anon nologin;
+create role authenticated nologin;
+create schema auth;
+create table auth.users (id uuid primary key, email text);
+create function auth.uid() returns uuid language sql stable as $$
+  select nullif(coalesce(
+    nullif(current_setting('request.jwt.claim.sub', true), ''),
+    (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')
+  ), '')::uuid
+$$;
+grant usage on schema auth to anon, authenticated;
+grant execute on function auth.uid() to anon, authenticated;
+grant usage on schema public to anon, authenticated;
+`;
+
+export async function freshDb(): Promise<PGlite> {
+  const db = new PGlite();
+  await db.exec(SUPABASE_STUBS);
+  for (const f of readdirSync(MIGRATIONS_DIR).filter((x) => x.endsWith(".sql")).sort()) {
+    await db.exec(readFileSync(path.join(MIGRATIONS_DIR, f), "utf8"));
+  }
+  return db;
+}
+
+export async function addUser(db: PGlite, id: string, email: string) {
+  await db.query("insert into auth.users (id, email) values ($1, $2)", [id, email]);
+}
+
+export type Who = { id: string } | "anon";
+
+/** Runs SQL as a Supabase client would: role authenticated (or anon) with the user's JWT claims. Always rolled back unless commit=true. */
+export async function as<T = Record<string, unknown>>(db: PGlite, who: Who, sql: string, params: unknown[] = [], commit = true): Promise<{ rows: T[]; affectedRows: number }> {
+  return db.transaction(async (tx) => {
+    if (who === "anon") {
+      await tx.exec("set local role anon");
+    } else {
+      await tx.query("select set_config('request.jwt.claims', $1, true)", [JSON.stringify({ sub: who.id, role: "authenticated" })]);
+      await tx.exec("set local role authenticated");
+    }
+    const r = await tx.query<T>(sql, params);
+    if (!commit) await tx.rollback();
+    return { rows: r.rows, affectedRows: r.affectedRows ?? 0 };
+  });
+}
+
+/** Resolves to the Postgres error message, or null if the statement succeeded. */
+export async function denied(p: Promise<unknown>): Promise<string | null> {
+  try {
+    await p;
+    return null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
