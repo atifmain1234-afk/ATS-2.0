@@ -43,7 +43,7 @@ export async function renameOrganization(orgId: string, _: ActionResult, form: F
   } catch (e) {
     return { error: toUserError(e, "renameOrganization") };
   }
-  revalidatePath(`/orgs/${orgId}`);
+  revalidatePath(`/orgs/${orgId}`, "layout");
   return { message: "Organization renamed." };
 }
 
@@ -93,7 +93,7 @@ export async function createInvite(orgId: string, _: ActionResult, form: FormDat
       expires_at: new Date(Date.now() + parsed.data.days * 86_400_000).toISOString(), created_by: user.id,
     });
     if (error) throw error;
-    revalidatePath(`/orgs/${orgId}`);
+    revalidatePath(`/orgs/${orgId}`, "layout");
     // The raw token is returned once to the inviter and never stored.
     const note = email ? ` Only ${email} can use it, after confirming that address.` : " Anyone holding it can join, so share it privately.";
     return { message: `Invitation created. Copy this link now; it will not be shown again.${note}`, link: `${await origin()}/invite/${token}` };
@@ -112,7 +112,7 @@ export async function revokeInvite(orgId: string, inviteId: string, _?: ActionRe
   } catch (e) {
     return { error: toUserError(e, "revokeInvite") };
   }
-  revalidatePath(`/orgs/${orgId}`);
+  revalidatePath(`/orgs/${orgId}`, "layout");
   return { message: "Invitation revoked." };
 }
 
@@ -144,7 +144,7 @@ export async function changeMemberRole(orgId: string, userId: string, _: ActionR
   } catch (e) {
     return { error: toUserError(e, "changeMemberRole") };
   }
-  revalidatePath(`/orgs/${orgId}`);
+  revalidatePath(`/orgs/${orgId}`, "layout");
   return { message: "Role updated." };
 }
 
@@ -165,7 +165,7 @@ export async function removeMember(orgId: string, userId: string, _?: ActionResu
     return { error: toUserError(e, "removeMember") };
   }
   if (self) redirect("/orgs?left=1");
-  revalidatePath(`/orgs/${orgId}`);
+  revalidatePath(`/orgs/${orgId}`, "layout");
   return { message: "Member removed." };
 }
 

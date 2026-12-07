@@ -44,7 +44,7 @@ export default function Compare({ a, b, sa, sb, vacancyTitle, onClose }: { a: Ca
                 <p className="text-neutral-300">{get(s, "education")?.basis}</p>
               </div>
               <ul className="space-y-1 text-sm">
-                {rows.map((id) => { const x = get(s, id); return x ? <li key={id} className="flex justify-between text-neutral-300"><span>{x.label}</span><span className="font-mono">{x.max && x.basis.startsWith("Needs a human") ? "pending" : `${x.score}/${x.max}`}</span></li> : null; })}
+                {rows.map((id) => { const x = get(s, id); return x ? <li key={id} className="flex justify-between text-neutral-300"><span>{x.label}</span><span className="font-mono">{x.status === "scored" ? `${x.score}/${x.max}` : x.status === "pending" ? "pending" : "n/a"}</span></li> : null; })}
               </ul>
               <div><p className="label mb-1">Strengths</p><ul className="space-y-1 text-sm text-neutral-300">{c.strengths.map((x) => <li key={x}>+ {x}</li>)}</ul></div>
               <div><p className="label mb-1">Missing evidence</p><ul className="space-y-1 text-sm text-neutral-300">{c.gaps.map((x) => <li key={x}>– {x}</li>)}</ul></div>

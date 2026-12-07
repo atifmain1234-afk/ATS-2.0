@@ -15,9 +15,10 @@ export function parseRepoUrl(url: string): { owner: string; repo: string } | nul
 /** Pull public GitHub repo URLs out of free text (resume). */
 export function extractRepoUrls(text: string, max = 3): string[] {
   const found = new Set<string>();
-  const re = /https?:\/\/(?:www\.)?github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+/gi;
+  // Resumes often omit the scheme ("github.com/user/repo").
+  const re = /(?<![\w.@/])(?:https?:\/\/)?(?:www\.)?github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+/gi;
   for (const m of text.matchAll(re)) {
-    const p = parseRepoUrl(m[0].replace(/^http:/, "https:").replace("www.", ""));
+    const p = parseRepoUrl(`https://${m[0].replace(/^https?:\/\//i, "").replace(/^www\./i, "")}`);
     if (p) found.add(`https://github.com/${p.owner}/${p.repo}`);
     if (found.size >= max) break;
   }

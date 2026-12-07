@@ -3,10 +3,13 @@ import { findSkills } from "./skills";
 import { extractRepoUrls } from "./github";
 import { extractClaims, mergeAudits, verifyClaim } from "./verify";
 import { extractProfile } from "./profile";
+import { guessName } from "./name";
+export { guessName };
+import { layoutPage, pageDiagnostics, type TextItemLike } from "./pdf/layout";
 
 export interface ParsedResume { text: string; pages: number; warnings: string[] }
 
-/** Browser-side PDF text extraction with page numbers and parsing diagnostics. The worker is loaded from a CDN. */
+/** Browser-side PDF text extraction (public demo only) with page numbers and parsing diagnostics. The worker is loaded from a CDN. */
 export async function parsePdf(file: File): Promise<ParsedResume> {
   const pdfjs = await import("pdfjs-dist");
   pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
@@ -17,25 +20,9 @@ export async function parsePdf(file: File): Promise<ParsedResume> {
   for (let p = 1; p <= pageCount; p++) {
     const page = await doc.getPage(p);
     const content = await page.getTextContent();
-    const rows = new Map<number, { x: number; s: string }[]>();
-    for (const it of content.items) {
-      if (!("str" in it) || !it.str.trim()) continue;
-      const y = Math.round(it.transform[5] / 3);
-      const arr = rows.get(y) ?? [];
-      arr.push({ x: it.transform[4], s: it.str });
-      rows.set(y, arr);
-    }
-    let wide = 0;
-    const lines: string[] = [];
-    for (const y of [...rows.keys()].sort((a, b) => b - a)) {
-      const items = rows.get(y)!.sort((a, b) => a.x - b.x);
-      if (items.some((it, i) => i > 0 && it.x - items[i - 1].x > 150)) wide++;
-      lines.push(items.map((i) => i.s).join(" "));
-    }
-    const pageText = lines.join("\n");
-    if (lines.length > 8 && wide / lines.length > 0.3) warnings.push(`Page ${p}: possible multi-column layout. Reading order may be mixed. Not penalised.`);
-    if (pageText.length < 80) warnings.push(`Page ${p}: very little text extracted. It may be an image or scanned page that needs OCR. Not penalised.`);
-    out.push(pageText);
+    const l = layoutPage(content.items.filter((it) => "str" in it) as TextItemLike[]);
+    warnings.push(...pageDiagnostics(p, l).map((d) => d.message));
+    out.push(l.text);
     for (const a of await page.getAnnotations()) if (typeof a.url === "string" && /github\.com/.test(a.url)) out.push(a.url);
   }
   if (doc.numPages > pageCount) warnings.push(`Only the first ${pageCount} of ${doc.numPages} pages were read.`);
@@ -47,11 +34,6 @@ export async function readResume(file: File): Promise<ParsedResume> {
   if (/\.pdf$/i.test(file.name)) return parsePdf(file);
   if (/\.(txt|md)$/i.test(file.name)) return { text: await file.text(), pages: 1, warnings: [] };
   throw new Error(`${file.name}: this build accepts PDF (and plain TXT) resumes. DOCX is not supported yet.`);
-}
-
-export function guessName(text: string, fallback: string): string {
-  const first = text.split("\n").map((l) => l.trim()).find((l) => l.length > 2 && l.length < 45 && !/@|http|resume|curriculum|\d{4}/i.test(l));
-  return first ?? fallback;
 }
 
 /** Strengths and gaps derived only from verified findings. */

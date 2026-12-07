@@ -9,6 +9,8 @@ const securityHeaders = [
 
 const nextConfig = {
   reactStrictMode: true,
+  // pdfjs-dist is loaded from node_modules on the server (resume text extraction), not bundled.
+  serverExternalPackages: ["pdfjs-dist"],
   poweredByHeader: false,
   async headers() {
     return [

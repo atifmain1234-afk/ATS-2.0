@@ -39,7 +39,7 @@ describe("score aggregation", () => {
     for (const c of ws.candidates) {
       const s = scoreCandidate(c, rubricOf(c.vacancyId));
       expect(s.total).toBeLessThanOrEqual(100);
-      for (const b of s.breakdown) expect(b.score).toBeLessThanOrEqual(b.max);
+      for (const b of s.breakdown) if (b.score !== null) expect(b.score).toBeLessThanOrEqual(b.max);
     }
   });
   it("gives low consistency to inflated claims and high to supported ones", () => {
@@ -53,12 +53,14 @@ describe("score aggregation", () => {
     const empty = { ...by("s-sana"), claims: [], evidencedSkills: [], repoRuns: [], repos: [] } as Candidate;
     const s = scoreCandidate(empty, rubricOf("v-corp"));
     expect(s.consistency).toBeNull();
-    expect(s.breakdown.find((b) => b.id === "project_evidence")!.basis).toMatch(/No claim could be checked/);
-    expect(s.potential).toBe("Insufficient Evidence");
+    const pe = s.breakdown.find((b) => b.id === "project_evidence")!;
+    expect(pe.status).toBe("not_available"); // excluded, never a zero
+    expect(pe.score).toBeNull();
+    expect(pe.basis).toMatch(/Not a negative signal/);
   });
   it("excludes human-assessed criteria instead of guessing them", () => {
     const s = sc("s-meera", "v-corp");
-    for (const id of ["practical", "understanding"]) expect(s.breakdown.find((b) => b.id === id)!.score).toBe(0);
+    for (const id of ["practical", "understanding"]) expect(s.breakdown.find((b) => b.id === id)!).toMatchObject({ status: "pending", score: null });
     expect(s.total).toBeGreaterThan(50);
   });
   it("AI-assistance observations carry no points", () => {

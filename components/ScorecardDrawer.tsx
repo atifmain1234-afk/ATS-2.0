@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from "react";
 import { X, FileSearch, ClipboardList } from "lucide-react";
 import { DECISIONS, type Candidate, type Decision, type DecisionKind, type Rubric, type Scorecard } from "@/lib/types";
-import { PENDING_ITEMS } from "@/lib/rubrics";
 import ClaimTable from "./ClaimTable";
 import { Chip, LevelBadge, Meter, toneFor } from "./ui";
 
@@ -29,7 +28,7 @@ export default function ScorecardDrawer(props: {
   }, [onClose]);
 
   const history = decisions.filter((d) => d.candidateId === c.id).slice().reverse();
-  const pending = sc.breakdown.filter((b) => PENDING_ITEMS.has(b.id)).map((b) => b.label);
+  const pending = sc.breakdown.filter((b) => b.status === "pending").map((b) => b.label);
   const unverifiable = c.claims.filter((x) => x.status === "Unable to Verify").length;
 
   async function analyze(url: string) {
@@ -64,7 +63,7 @@ export default function ScorecardDrawer(props: {
               <div className="panel flex min-w-[160px] flex-col items-center justify-center p-5 text-center">
                 <p className="label">Overall score</p>
                 <p className="font-mono text-5xl font-semibold text-white">{sc.total}</p>
-                <p className="mb-2 text-xs text-neutral-500">out of 100 for this vacancy</p>
+                <p className="mb-2 text-xs text-neutral-500">{sc.awarded} of {sc.assessable} assessable points · {sc.weightCoverage}% of the rubric assessed</p>
                 <LevelBadge l={sc.potential} />
               </div>
               <div className="panel space-y-3 p-5">
@@ -79,20 +78,20 @@ export default function ScorecardDrawer(props: {
               <h3 className="label mb-2">Criterion scores and why</h3>
               <ul className="panel divide-y divide-ink-800">
                 {sc.breakdown.map((b) => {
-                  const isPending = PENDING_ITEMS.has(b.id);
+                  const isPending = b.status !== "scored";
                   return (
                     <li key={b.id} className="px-4 py-3 text-sm">
                       <div className="flex items-center gap-3">
                         <span className="flex-1 text-neutral-200">{b.label}</span>
-                        {isPending ? <Chip tone="dim">awaiting human assessment</Chip> : <span className="font-mono text-neutral-100">{b.score}/{b.max}</span>}
+                        {isPending ? <Chip tone="dim">{b.status === "pending" ? "awaiting human assessment" : "not available, excluded"}</Chip> : <span className="font-mono text-neutral-100">{b.score}/{b.max}</span>}
                       </div>
-                      {!isPending && <div className="mt-1.5 h-1.5 overflow-hidden rounded bg-ink-700"><div className="h-full bg-neutral-300" style={{ width: `${(b.score / b.max) * 100}%` }} /></div>}
+                      {!isPending && <div className="mt-1.5 h-1.5 overflow-hidden rounded bg-ink-700"><div className="h-full bg-neutral-300" style={{ width: `${b.max ? ((b.score ?? 0) / b.max) * 100 : 0}%` }} /></div>}
                       <p className="mt-1.5 text-xs text-neutral-500">{b.basis}</p>
                     </li>
                   );
                 })}
               </ul>
-              <p className="mt-2 text-xs text-neutral-500">Total is scaled over the criteria that could be assessed from documents. Human-assessed criteria are never guessed.</p>
+              <p className="mt-2 text-xs text-neutral-500">Score = awarded ÷ assessable × 100. Criteria without evidence are excluded rather than scored zero, and human-assessed criteria are never guessed.</p>
             </section>
 
             <section className="grid gap-4 sm:grid-cols-3">

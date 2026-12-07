@@ -12,6 +12,8 @@ export interface RubricItem {
   id: string;
   label: string;
   max: number;
+  /** "auto": scored by the deterministic engine from evidence. "human": pending until a reviewer scores it. */
+  assess?: "auto" | "human";
 }
 
 export interface Rubric {
@@ -103,12 +105,18 @@ export interface Candidate {
 }
 
 export interface Scorecard {
+  /** Normalised score rounded for display and ranking: awarded / assessable × 100. */
   total: number;
+  awarded: number;
+  assessable: number;
+  normalised: number | null;
+  /** Share of the rubric's weight that could be assessed (0-100). */
+  weightCoverage: number;
   potential: PotentialLevel;
   confidence: number;
   consistency: number | null;
   coverage: number; // share of claims that could be checked, 0-100
-  breakdown: { id: string; label: string; score: number; max: number; basis: string }[];
+  breakdown: { id: string; label: string; score: number | null; max: number; basis: string; status: "scored" | "not_available" | "pending" }[];
 }
 
 export const DECISIONS = ["Shortlisted", "Interview Scheduled", "On Hold", "Rejected", "Selected"] as const;
