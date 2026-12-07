@@ -305,6 +305,49 @@ describe("Invitation onboarding", () => {
     await as(db, u, "select public.accept_invite($1)", [t]);
     expect(await roleOf(orgA, u)).toBe("viewer");
   });
+  describe("unrestricted (bearer) links stay single-use, expiring and revocable", () => {
+    it("is single-use: the second person is refused and gets nothing", async () => {
+      const t = await invite("viewer");
+      const first = await freshUser("autoconfirmed", "first@example.com");
+      const second = await freshUser("verified", "second@example.com");
+      await as(db, first, "select public.accept_invite($1)", [t]);
+      expect(await denied(as(db, second, "select public.accept_invite($1)", [t]))).toMatch(/invalid, expired or already used/);
+      expect(await roleOf(orgA, second)).toBeUndefined();
+      expect(await isUsed(t)).toBe(true);
+      expect(await count(second, "select 1 from public.invite_preview($1)", [t])).toBe(0);
+    });
+    it("is revocable: after an admin deletes it, preview and accept both fail; a viewer cannot revoke", async () => {
+      const t = await invite("reviewer");
+      const id = (await db.query<{ id: string }>("select id from public.organization_invites where token_hash = $1", [hash(t)])).rows[0].id;
+      expect((await as(db, U.viewerA, "delete from public.organization_invites where id = $1", [id])).affectedRows).toBe(0);
+      expect((await as(db, U.adminA, "delete from public.organization_invites where id = $1", [id])).affectedRows).toBe(1);
+      const u = await freshUser("verified", "late@example.com");
+      expect(await count(u, "select 1 from public.invite_preview($1)", [t])).toBe(0);
+      expect(await denied(as(db, u, "select public.accept_invite($1)", [t]))).toMatch(/invalid, expired or already used/);
+      expect(await roleOf(orgA, u)).toBeUndefined();
+    });
+    it("expires exactly at expires_at, and the lifetime is capped at 30 days by the database", async () => {
+      const t = token();
+      await db.query("insert into public.organization_invites (organization_id, role, token_hash, created_at, expires_at, created_by) values ($1, 'viewer', $2, now() - interval '1 hour', now() - interval '1 second', $3)", [orgA, hash(t), U.ownerA.id]);
+      const u = await freshUser("verified", "expiry@example.com");
+      expect(await count(u, "select 1 from public.invite_preview($1)", [t])).toBe(0);
+      expect(await denied(as(db, u, "select public.accept_invite($1)", [t]))).toMatch(/invalid, expired/);
+      expect(await denied(db.query("insert into public.organization_invites (organization_id, role, token_hash, expires_at, created_by) values ($1, 'viewer', $2, now() + interval '31 days', $3)", [orgA, hash(token()), U.ownerA.id]))).toMatch(/expiry_window/);
+    });
+    it("grants only the invited role (never owner) and the token itself is stored nowhere", async () => {
+      const t = await invite("recruiter");
+      expect(await denied(db.query("insert into public.organization_invites (organization_id, role, token_hash, expires_at, created_by) values ($1, 'owner', $2, now() + interval '1 day', $3)", [orgA, hash(token()), U.ownerA.id]))).toMatch(/check/);
+      const dump = await db.query<{ r: string }>("select i::text as r from public.organization_invites i");
+      for (const row of dump.rows) expect(row.r).not.toContain(t);
+      const u = await freshUser("autoconfirmed", "role@example.com");
+      await as(db, u, "select public.accept_invite($1)", [t]);
+      expect(await roleOf(orgA, u)).toBe("recruiter");
+    });
+    it("rejects malformed tokens without touching the table (short, huge, empty)", async () => {
+      const u = await freshUser("verified", "mal@example.com");
+      for (const bad of ["", "a", "x".repeat(31), "x".repeat(129)]) expect(await denied(as(db, u, "select public.accept_invite($1)", [bad]))).toMatch(/invalid, expired/);
+    });
+  });
   it("preview explains membership and email status, and discloses the org id only to members", async () => {
     type P = { organization_id: string | null; already_member: boolean; email_restricted: boolean; email_matches: boolean; email_verified: boolean };
     const t = await invite("viewer", { email: "preview@example.com" });
