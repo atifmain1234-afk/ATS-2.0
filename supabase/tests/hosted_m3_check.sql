@@ -1,5 +1,5 @@
 -- Hosted check for the Milestone 3 schema (forensic reports, AI insights, quota, audit, deletion, export log).
--- Run after 20261208010000_evaluation_integrity and 20261208020000_forensics_ai_audit are applied. Everything is
+-- Run after 20261207234506_evaluation_integrity and 20261207234600_forensics_ai_audit are applied. Everything is
 -- rolled back by the final RAISE; synthetic data only.
 do $$
 declare
