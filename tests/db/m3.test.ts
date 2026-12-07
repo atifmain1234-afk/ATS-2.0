@@ -77,8 +77,15 @@ describe("AI insights and quota", () => {
     expect(await denied(take(U.viewer))).toMatch(/permission denied/);
     expect(await denied(take(U.recruiter, orgB))).toMatch(/permission denied/);
     await q("update private.ai_usage set calls = 200 where organization_id = $1", [org]);
+    const g = async () => (await q<{ calls: number }>("select calls from private.ai_usage_global where day = current_date")).rows[0].calls;
+    const before = await g();
     expect((await take(U.recruiter)).rows[0].ok).toBe(false);
+    expect(await g()).toBe(before); // a refused organization call does not consume the global allowance
     expect((await take(U.ownerB, orgB)).rows[0].ok).toBe(true);
+    expect(await g()).toBe(before + 1);
+    await q("update private.ai_usage_global set calls = 500 where day = current_date");
+    expect((await take(U.ownerB, orgB)).rows[0].ok).toBe(false); // global cap applies to every organization
+    await q("update private.ai_usage_global set calls = 2 where day = current_date");
   });
 });
 

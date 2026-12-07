@@ -182,7 +182,15 @@ create table private.ai_usage (
 alter table private.ai_usage enable row level security;
 revoke all on private.ai_usage from public, anon, authenticated;
 
--- One AI call from the organization's daily allowance (shared across all server instances).
+create table private.ai_usage_global (
+  day   date primary key,
+  calls int not null default 0
+);
+alter table private.ai_usage_global enable row level security;
+revoke all on private.ai_usage_global from public, anon, authenticated;
+
+-- One AI call from the daily allowances: 200 per organization AND 500 across the whole deployment,
+-- shared by every server instance. Both counters move together or not at all.
 create function public.take_ai_quota(p_org uuid)
 returns boolean
 language plpgsql
@@ -191,16 +199,29 @@ set search_path = ''
 as $$
 declare
   v_calls int;
-  v_cap constant int := 200;
+  v_org_cap constant int := 200;
+  v_global_cap constant int := 500;
 begin
   if not private.has_role(p_org, array['owner', 'admin', 'recruiter']) then
     raise exception 'permission denied for AI usage' using errcode = '42501';
   end if;
+  insert into private.ai_usage_global (day, calls) values (current_date, 1)
+  on conflict (day) do update set calls = private.ai_usage_global.calls + 1
+  where private.ai_usage_global.calls < v_global_cap
+  returning calls into v_calls;
+  if v_calls is null then
+    return false;
+  end if;
+  v_calls := null;
   insert into private.ai_usage (day, organization_id, calls) values (current_date, p_org, 1)
   on conflict (day, organization_id) do update set calls = private.ai_usage.calls + 1
-  where private.ai_usage.calls < v_cap
+  where private.ai_usage.calls < v_org_cap
   returning calls into v_calls;
-  return v_calls is not null;
+  if v_calls is null then
+    update private.ai_usage_global set calls = calls - 1 where day = current_date;
+    return false;
+  end if;
+  return true;
 end;
 $$;
 
