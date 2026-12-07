@@ -27,7 +27,7 @@ Browser ──server action / page──▶ Next.js server (authorize(orgId, act
    (including manual corrections) and the latest reviewer scores, runs `lib/engine/evaluate.ts` against the
    vacancy's current rubric version, and appends an evaluation unless the inputs are unchanged.
 
-## Data model (`supabase/migrations/20261208000000_recruitment_core.sql`)
+## Data model (`supabase/migrations/20261207224753_recruitment_core.sql`)
 
 | Table | Purpose | Writes |
 |---|---|---|

@@ -17,7 +17,7 @@ Manual acceptance tests passed (user, 2026-12-08). Details: `docs/phase1-audit.m
 - Phase 2: vacancies/positions with immutable rubric versions; organization-scoped candidates, documents,
   applications, evaluations, reviewer assessments, decisions (append-only history); private `resumes`
   bucket with path-bound upload policy; workspace dashboard; Team and settings page; Corporate and Campus
-  wording on one backend. Migration `20261208000000_recruitment_core.sql`.
+  wording on one backend. Migration `20261207224753_recruitment_core.sql`.
 - Phase 3: bulk PDF upload (≤ 25 per batch, ≤ 5 MB, PDF signature, SHA-256) straight to private storage;
   server-side per-page extraction (pdfjs); multi-column, low-text and scanned-page diagnostics; encrypted
   and damaged PDFs fail with clear messages and a Retry; structured extraction with page references;
@@ -60,4 +60,4 @@ Manual acceptance tests passed (user, 2026-12-08). Details: `docs/phase1-audit.m
 ## Deployment
 
 Vercel `ats-2-0`, production https://ats-2-0.vercel.app, builds from `main`. Supabase `mntjexxluididyuemoiv` (Postgres 17).
-Hosted migrations applied: `20261207190416`, `20261207201139`. Pending: `20261208000000_recruitment_core`.
+Hosted migrations applied: `20261207190416`, `20261207201139`, `20261207224753` (recruitment core; hosted check 25/25).

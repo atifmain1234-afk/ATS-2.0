@@ -1,5 +1,5 @@
 -- Hosted authorization and isolation check for the Milestone 2 recruitment schema and private storage.
--- Run on the hosted project after 20261208000000_recruitment_core is applied (Supabase SQL editor or MCP execute_sql).
+-- Run on the hosted project after 20261207224753_recruitment_core is applied (Supabase SQL editor or MCP execute_sql).
 -- Everything runs in one transaction that the final RAISE rolls back: no users, organizations, vacancies,
 -- candidates or storage rows are left behind. Synthetic data only. Results are in the error message.
 do $$
