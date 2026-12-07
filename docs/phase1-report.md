@@ -1,6 +1,6 @@
 # Phase 1 Report: Authentication and Multi-Tenant Organizations
 
-Date: 2026-12-08. Status: **implemented and verified locally; live Supabase verification pending a project (see section 6).**
+Date: 2026-12-08. Status: **implemented; verified locally and on the hosted Supabase database. Remaining: the end-to-end sign-up flow on a deployed URL (section 6).**
 
 ## 1. Pre-checks
 
@@ -10,7 +10,7 @@ Date: 2026-12-08. Status: **implemented and verified locally; live Supabase veri
 | Ignore rules | `.env`, `.env.local` and `.env.production` are ignored (verified with `git check-ignore`). Only `.env.example` is tracked. Added `.vercel`, `supabase/.temp`, `supabase/.branches`, test reports, coverage and logs. |
 | Existing schema | `supabase/schema.sql` was never applied or used. Defects found (section 3). **Moved, not deleted,** to `docs/archive/schema-draft-v1.sql` because there is no Git history to recover it from. |
 | Supabase docs | Checked the current changelog. Since 2026-10-30, new tables are no longer exposed to the Data API automatically, so the migration grants every privilege explicitly. Current Next.js guidance: `proxy.ts`, `getClaims()`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, `token_hash` email confirmation. |
-| Your Supabase account | Connected, **0 projects**. |
+| Supabase project | Created 2026-12-08: `ats-2-0`, ref `mntjexxluididyuemoiv`, region `ap-south-1` (Mumbai), free plan. Migration applied. |
 
 ## 2. What was built
 
@@ -59,6 +59,23 @@ Browser checks on the production build:
 - **Without Supabase:** the demo loads 3 candidates and opens scorecards, `/orgs` shows the setup notice, and the security headers are present.
 - **With Supabase configured but unreachable:** `/orgs/...` and `/invite/...` redirect to login (307). A forged session cookie is rejected. The API returns 401. A failed sign-in shows an error, keeps the typed email and logs the cause server-side. A hostile `next=https://evil.com` becomes `/orgs`. The demo still works.
 
+### Hosted verification (real Supabase Postgres)
+
+`supabase/tests/hosted_isolation_check.sql` ran on project `mntjexxluididyuemoiv` after the migration was applied. It creates five users and two organizations, then acts as each user, inside a transaction that is rolled back at the end. **Result: 21/21 PASS.**
+- Each owner sees only their own organization.
+- Cross-organization UPDATE and DELETE affect 0 rows, and cross-organization invite INSERT is rejected by RLS.
+- Direct membership inserts and moving membership rows are denied.
+- Token hashes are unreadable, and the last owner is protected.
+- Viewers cannot rename or see invites, and admins cannot invite admins or demote the owner.
+- An outsider sees nothing until a valid invite, which grants only that organization and works once.
+- Signed-out (`anon`) users cannot read tables or call the RPCs.
+
+A follow-up query confirmed nothing persisted: 0 organizations, 0 members, 0 invites, 0 test users. It also confirmed that `anon` has no SELECT privilege and that every public table has RLS.
+
+Supabase advisors:
+- **Security:** one warning type, "signed-in users can execute SECURITY DEFINER function", for `create_organization`, `accept_invite` and `invite_preview`. **Accepted by design.** These RPCs are the only way to create or join an organization. Each checks `auth.uid()` inside, and `anon` cannot call them (verified above).
+- **Performance:** three "unused index" notices on a new, empty database. Expected; the indexes serve foreign keys.
+
 Two defects found and fixed during verification:
 - An empty publishable-key variable blocked the legacy anon-key fallback.
 - Auth pages were prerendered as static when the build had no Supabase variables.
@@ -94,7 +111,7 @@ Supabase dashboard settings:
 | No service-role key in the browser | Done (not used at all; startup guard; bundle scan) |
 | Versioned migrations | Done (`supabase/migrations/`) |
 | Tests, type-check, lint, build | Done (results above) |
-| **Same isolation tests on hosted Supabase** | **Pending.** Needs a project. This sandbox cannot reach Supabase. I *can* reach it through your connected Supabase account to apply the migration and repeat the isolation checks as different users with SQL. |
+| Same isolation tests on hosted Supabase | **Done.** 21/21 PASS on project `mntjexxluididyuemoiv`; nothing persisted. |
 | **End-to-end sign-up → create org → invite → accept on the deployed app** | **Pending.** Needs the project plus a deployment. It can be run from your computer's browser. |
 
 ### Limits of the local tests
@@ -129,9 +146,7 @@ That is why the hosted check above is required before Phase 1 is fully accepted.
 
 ## 8. Your actions before Phase 2
 
-1. **Git:** in the project folder run
-   `git config user.name "Your Name"`, then `git config user.email "you@example.com"`, then `git add -A`, then `git commit -m "Phase 1: auth and multi-tenant organizations"`.
-   Then create the public GitHub repository and push `main`. Do not create other branches.
-2. **Supabase project:** create one yourself (free tier; a region close to your users, e.g. Mumbai), or tell me to create it through your connected account.
-3. **Apply the migration:** run `npx supabase db push`, or let me apply it through the connector. Then set the variables in section 5 and the dashboard settings.
-4. **Deploy** and tell me the URL. I'll then run the hosted isolation checks and the sign-up → organization → invite → accept flow.
+1. ~~Git~~ Done: pushed to `atifmain1234-afk/ATS-2.0`, branch `main` only.
+2. ~~Supabase project~~ Done: `ats-2-0` (Mumbai), migration applied, hosted checks pass.
+3. **Supabase dashboard → Authentication:** set the Site URL and redirect URLs (section 5). Turn off "Confirm email" for the demo, or change the email template.
+4. **Deploy on Vercel** with `NEXT_PUBLIC_SUPABASE_URL=https://mntjexxluididyuemoiv.supabase.co` and the project's publishable key. Then run sign-up → create organization → invite → accept on the live URL.
