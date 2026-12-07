@@ -22,17 +22,44 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
   const supabase = await createClient();
   const { data, error } = await supabase.rpc("invite_preview", { p_token: token });
   if (error) throw new Error(`Could not read invitation: ${error.message}`);
-  const inv = (data as { organization_name: string; role: string; expires_at: string; email_restricted: boolean }[] | null)?.[0];
+  const inv = (data as Preview[] | null)?.[0];
   if (!inv) return <Invalid />;
+  const roleLabel = isRole(inv.role) ? ROLE_LABEL[inv.role] : inv.role;
+  if (inv.already_member && inv.organization_id) {
+    return (
+      <AuthShell title={`You're already in ${inv.organization_name}`}>
+        <p className="text-sm text-neutral-300">You are signed in as {user.email}, which is already a member. This invitation has not been used and remains available for the person it was meant for.</p>
+        <Link className="btn mt-5" href={`/orgs/${inv.organization_id}`}>Open organization</Link>
+      </AuthShell>
+    );
+  }
+  const blocked = inv.email_restricted && (!inv.email_matches || !inv.email_verified);
   return (
     <AuthShell title={`Join ${inv.organization_name}`}>
-      <p className="text-sm text-neutral-300">You were invited as <span className="text-white">{isRole(inv.role) ? ROLE_LABEL[inv.role] : inv.role}</span>. Signed in as {user.email}.</p>
-      {inv.email_restricted && <p className="mt-2 text-xs text-neutral-500">This invitation is restricted to a specific email address.</p>}
+      <p className="text-sm text-neutral-300">You were invited as <span className="text-white">{roleLabel}</span>. Signed in as {user.email}.</p>
+      {inv.email_restricted && !inv.email_matches && (
+        <p role="alert" className="mt-3 text-sm text-bad">This invitation was issued for a different email address. Sign in with the invited address to accept it.</p>
+      )}
+      {inv.email_restricted && inv.email_matches && !inv.email_verified && (
+        <p role="alert" className="mt-3 text-sm text-bad">This invitation is restricted to a verified email address, and yours has not been confirmed by email. Ask the inviter for an unrestricted link.</p>
+      )}
+      {inv.email_restricted && !blocked && <p className="mt-2 text-xs text-neutral-500">Restricted to your verified email address.</p>}
       <p className="mt-2 text-xs text-neutral-500">Expires {new Date(inv.expires_at).toLocaleString()}.</p>
-      <div className="mt-5"><ActionForm action={acceptInvite.bind(null, token)}><Submit variant="primary">Accept invitation</Submit></ActionForm></div>
+      {!blocked && <div className="mt-5"><ActionForm action={acceptInvite.bind(null, token)}><Submit variant="primary">Accept invitation</Submit></ActionForm></div>}
     </AuthShell>
   );
 }
+
+type Preview = {
+  organization_id: string | null;
+  organization_name: string;
+  role: string;
+  expires_at: string;
+  email_restricted: boolean;
+  already_member: boolean;
+  email_matches: boolean;
+  email_verified: boolean;
+};
 
 function Invalid() {
   return (

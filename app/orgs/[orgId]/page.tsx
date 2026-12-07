@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { membershipRole, requireUser, UUID_RE } from "@/lib/auth/session";
-import { ROLES, ROLE_HELP, ROLE_LABEL, can, canChangeRole, canRemove, invitableRoles, isRole, type Role } from "@/lib/auth/permissions";
+import { ROLE_HELP, ROLE_LABEL, can, invitableRoles, isRole, memberControls, type Role } from "@/lib/auth/permissions";
 import { changeMemberRole, createInvite, deleteOrganization, removeMember, renameOrganization, revokeInvite } from "../actions";
 import ActionForm, { Submit } from "@/components/auth/ActionForm";
 import { Field } from "@/components/auth/Field";
@@ -41,6 +41,7 @@ export default async function OrgPage({ params }: { params: Promise<{ orgId: str
   const invites = can(role, "members.invite") ? await loadInvites(supabase, orgId) : [];
   const others = ((myOrgs ?? []) as unknown as { organizations: { id: string; name: string } | null }[]).map((x) => x.organizations).filter((o): o is { id: string; name: string } => !!o && o.id !== orgId);
   const invitable = invitableRoles(role);
+  const ownerCount = ((members ?? []) as Member[]).filter((m) => m.role === "owner").length;
 
   return (
     <div className="space-y-6">
@@ -68,19 +69,20 @@ export default async function OrgPage({ params }: { params: Promise<{ orgId: str
           {((members ?? []) as Member[]).map((m) => {
             const mRole = isRole(m.role) ? m.role : ("viewer" as Role);
             const self = m.user_id === user.id;
-            const options = ROLES.filter((r) => r === mRole || canChangeRole(role, mRole, r));
+            const controls = memberControls(role, mRole, self, ownerCount);
             return (
               <li key={m.user_id} className="flex flex-wrap items-center gap-3 py-3 text-sm">
                 <span className="min-w-0 flex-1 truncate text-neutral-100">{m.email ?? "Unknown email"}{self && <span className="ml-2 text-xs text-neutral-500">(you)</span>}</span>
-                {options.length > 1 ? (
+                {controls.roleOptions.length > 0 ? (
                   <ActionForm action={changeMemberRole.bind(null, orgId, m.user_id)} inline className="flex items-center gap-2">
                     <select name="role" defaultValue={mRole} aria-label={`Role for ${m.email ?? "member"}`} className="rounded-lg border border-ink-600 bg-ink-950 px-2 py-1.5 text-sm text-white">
-                      {options.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+                      {[mRole, ...controls.roleOptions].map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}{r === mRole ? " (current)" : ""}</option>)}
                     </select>
-                    <Submit>Save</Submit>
+                    <Submit>Change role</Submit>
                   </ActionForm>
                 ) : <span className="rounded-md border border-ink-600 px-2 py-0.5 text-xs text-neutral-300">{ROLE_LABEL[mRole]}</span>}
-                {canRemove(role, mRole, self) && (
+                {controls.note && <span className="basis-full text-xs text-neutral-500">{controls.note}</span>}
+                {controls.removable && (
                   <ActionForm action={removeMember.bind(null, orgId, m.user_id)} inline>
                     <Submit variant="danger">{self ? "Leave" : "Remove"}</Submit>
                   </ActionForm>
@@ -103,7 +105,7 @@ export default async function OrgPage({ params }: { params: Promise<{ orgId: str
                     {invitable.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
                   </select>
                 </label>
-                <Field label="Restrict to email (optional)" name="email" type="email" placeholder="name@company.com" />
+                <Field label="Restrict to email (optional)" name="email" type="email" placeholder="name@company.com" hint="The invitee must confirm this address before accepting. Leave empty for a single-use link anyone holding it can use." />
                 <Field label="Valid for (days)" name="days" type="number" min={1} max={30} defaultValue={7} />
               </div>
               <Submit variant="primary">Create invitation link</Submit>

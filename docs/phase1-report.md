@@ -27,7 +27,7 @@ Date: 2026-12-08. Status: **implemented; verified locally and on the hosted Supa
 
 ## 3. Corrections to the old draft schema
 
-| Old draft defect | Fix in `supabase/migrations/20261208000100_organizations_and_membership.sql` |
+| Old draft defect | Fix in `supabase/migrations/20261207190416_organizations_and_membership.sql` |
 |---|---|
 | `is_org_member()` was `SECURITY DEFINER` in `public`, so it was callable through the API | Helpers moved to a non-exposed `private` schema with `search_path = ''`. `EXECUTE` is revoked from `public`/`anon`. |
 | No way to create an organization (no INSERT policy), no membership write rules | Creation only through `create_organization()`. Joining only through `accept_invite()`. Direct INSERT into either table is denied. |
@@ -61,7 +61,7 @@ Browser checks on the production build:
 
 ### Hosted verification (real Supabase Postgres)
 
-`supabase/tests/hosted_isolation_check.sql` ran on project `mntjexxluididyuemoiv` after the migration was applied. It creates five users and two organizations, then acts as each user, inside a transaction that is rolled back at the end. **Result: 21/21 PASS.**
+`supabase/tests/hosted_isolation_check.sql` ran on project `mntjexxluididyuemoiv` after the migration was applied. It creates five users and two organizations, then acts as each user, inside a transaction that is rolled back at the end. **Result: 21/21 PASS.** (Superseded by the expanded 68-check run in `docs/phase1-audit.md`.)
 - Each owner sees only their own organization.
 - Cross-organization UPDATE and DELETE affect 0 rows, and cross-organization invite INSERT is rejected by RLS.
 - Direct membership inserts and moving membership rows are denied.
@@ -111,7 +111,7 @@ Supabase dashboard settings:
 | No service-role key in the browser | Done (not used at all; startup guard; bundle scan) |
 | Versioned migrations | Done (`supabase/migrations/`) |
 | Tests, type-check, lint, build | Done (results above) |
-| Same isolation tests on hosted Supabase | **Done.** 21/21 PASS on project `mntjexxluididyuemoiv`; nothing persisted. |
+| Same isolation tests on hosted Supabase | **Done.** 21/21 PASS, later expanded to 68/68 PASS (see `docs/phase1-audit.md`); nothing persisted. |
 | **End-to-end sign-up → create org → invite → accept on the deployed app** | **Pending.** Needs the project plus a deployment. It can be run from your computer's browser. |
 
 ### Limits of the local tests
@@ -130,7 +130,7 @@ That is why the hosted check above is required before Phase 1 is fully accepted.
 - `app/auth-actions.ts`, `app/login/page.tsx`, `app/signup/page.tsx`, `app/auth/confirm/route.ts`
 - `app/orgs/{layout,page,actions}.tsx|ts`, `app/orgs/[orgId]/page.tsx`, `app/invite/[token]/page.tsx`
 - `components/auth/{ActionForm,Field,Shell}.tsx`
-- `supabase/migrations/20261208000100_organizations_and_membership.sql`
+- `supabase/migrations/20261207190416_organizations_and_membership.sql`
 - `tests/db/{harness,rls.test,parity.test}.ts`, `tests/auth/*.test.ts`, `tests/api/guard.test.ts`, `tests/stubs/empty.ts`
 - `eslint.config.mjs`, `docs/phase1-report.md`
 

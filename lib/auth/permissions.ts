@@ -61,6 +61,37 @@ export function canRemove(actor: Role | null, target: Role, isSelf: boolean): bo
   return false;
 }
 
+export const SOLE_OWNER_MESSAGE =
+  "An organization must keep at least one owner. Make another member an owner first, or delete the organization.";
+
+/** Why `actor` may not change a member from `from` to `to`, in words; null when the change is allowed. */
+export function roleChangeDenial(actor: Role | null, from: Role, to: Role): string | null {
+  if (from === to || canChangeRole(actor, from, to)) return null;
+  if (actor === "admin") return "Admins can only move members between Recruiter, Reviewer and Viewer. Ask an owner to change owners or admins.";
+  return "Only owners and admins can change member roles.";
+}
+
+export type MemberControls = { roleOptions: Role[]; removable: boolean; note?: string };
+
+/**
+ * What the members list may offer `actor` for one member, so the UI never presents an action the
+ * server and database would refuse. A sole owner can be neither demoted nor removed (the database
+ * trigger enforces the same rule).
+ */
+export function memberControls(actor: Role | null, target: Role, isSelf: boolean, ownerCount: number): MemberControls {
+  if (target === "owner" && ownerCount <= 1) {
+    return {
+      roleOptions: [],
+      removable: false,
+      note: isSelf ? "You are the only owner. To step down or leave, first make another member an owner." : undefined,
+    };
+  }
+  return {
+    roleOptions: ROLES.filter((r) => r !== target && canChangeRole(actor, target, r)),
+    removable: canRemove(actor, target, isSelf),
+  };
+}
+
 export const ROLE_LABEL: Record<Role, string> = { owner: "Owner", admin: "Admin", recruiter: "Recruiter", reviewer: "Reviewer", viewer: "Viewer" };
 export const ROLE_HELP: Record<Role, string> = {
   owner: "Full control, including deleting the organization",

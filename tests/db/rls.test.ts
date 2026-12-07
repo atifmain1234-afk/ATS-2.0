@@ -265,6 +265,56 @@ describe("Invitation onboarding", () => {
     expect(await denied(as(db, U.outsider, "select public.accept_invite($1)", [t]))).toBeNull();
     expect(await roleOf(orgA, U.outsider)).toBe("viewer");
   });
+  const isUsed = async (t: string) => (await db.query<{ used: boolean }>("select used_at is not null as used from public.organization_invites where token_hash = $1", [hash(t)])).rows[0]?.used;
+  const freshUser = async (verification: "verified" | "autoconfirmed" | "unconfirmed", email: string) => {
+    const id = crypto.randomUUID();
+    await addUser(db, id, email, verification);
+    return { id };
+  };
+
+  it("an existing member opening an invite neither changes their role nor consumes the invite", async () => {
+    const t = await invite("recruiter");
+    expect((await as<{ id: string }>(db, U.ownerA, "select public.accept_invite($1) as id", [t])).rows[0].id).toBe(orgA);
+    expect(await roleOf(orgA, U.ownerA)).toBe("owner");
+    expect(await isUsed(t)).toBe(false);
+    const newcomer = await freshUser("verified", "newcomer@example.com");
+    await as(db, newcomer, "select public.accept_invite($1)", [t]);
+    expect(await roleOf(orgA, newcomer)).toBe("recruiter");
+    expect(await isUsed(t)).toBe(true);
+  });
+  it("accepting the same invite twice (double click) succeeds without error the second time", async () => {
+    const t = await invite("viewer");
+    const u = await freshUser("verified", "doubleclick@example.com");
+    await as(db, u, "select public.accept_invite($1)", [t]);
+    expect(await denied(as(db, u, "select public.accept_invite($1)", [t]))).toBeNull();
+    expect(await roleOf(orgA, u)).toBe("viewer");
+  });
+  it("an email-restricted invite cannot be claimed by an auto-confirmed account (sign-up without mailbox proof)", async () => {
+    const t = await invite("reviewer", { email: "victim@example.com" });
+    const impostor = await freshUser("autoconfirmed", "victim@example.com");
+    expect(await denied(as(db, impostor, "select public.accept_invite($1)", [t]))).toMatch(/verified email address/);
+    expect(await roleOf(orgA, impostor)).toBeUndefined();
+    expect(await isUsed(t)).toBe(false);
+    const unconfirmed = await freshUser("unconfirmed", "victim2@example.com");
+    const t2 = await invite("reviewer", { email: "victim2@example.com" });
+    expect(await denied(as(db, unconfirmed, "select public.accept_invite($1)", [t2]))).toMatch(/verified email address/);
+  });
+  it("an unrestricted invite works for an auto-confirmed account (bearer link)", async () => {
+    const t = await invite("viewer");
+    const u = await freshUser("autoconfirmed", "demo-judge@example.com");
+    await as(db, u, "select public.accept_invite($1)", [t]);
+    expect(await roleOf(orgA, u)).toBe("viewer");
+  });
+  it("preview explains membership and email status, and discloses the org id only to members", async () => {
+    type P = { organization_id: string | null; already_member: boolean; email_restricted: boolean; email_matches: boolean; email_verified: boolean };
+    const t = await invite("viewer", { email: "preview@example.com" });
+    const member = (await as<P>(db, U.recruiterA, "select * from public.invite_preview($1)", [t])).rows[0];
+    expect(member).toMatchObject({ organization_id: orgA, already_member: true, email_restricted: true, email_matches: false });
+    const auto = await freshUser("autoconfirmed", "preview@example.com");
+    expect((await as<P>(db, auto, "select * from public.invite_preview($1)", [t])).rows[0]).toMatchObject({ organization_id: null, already_member: false, email_matches: true, email_verified: false });
+    const stranger = await freshUser("verified", "stranger@example.com");
+    expect((await as<P>(db, stranger, "select * from public.invite_preview($1)", [t])).rows[0]).toMatchObject({ organization_id: null, already_member: false, email_matches: false, email_verified: true });
+  });
   it("invites in Org A never grant access to Org B", async () => {
     expect(await count(U.outsider, "select 1 from public.organizations where id = $1", [orgB])).toBe(0);
   });

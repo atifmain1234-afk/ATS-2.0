@@ -55,7 +55,7 @@ Next.js 16 (App Router, `proxy.ts`) · React 19 · TypeScript · Tailwind CSS ·
 |---|---|
 | Tenant isolation | Every organization table has row-level security. Access requires membership; roles are checked again on the server before every change. Organizations and memberships can only be created through validated database functions. Tested with two organizations. |
 | Sessions | Supabase Auth cookies, verified with `getClaims()` (JWT signature check) in `proxy.ts`; auth-cookie responses are marked uncacheable. Post-login redirects accept same-site paths only. |
-| Invitations | 256-bit single-use tokens; only a SHA-256 hash is stored; optional email binding; expiry up to 30 days; invite pages send no Referer. |
+| Invitations | 256-bit single-use tokens; only a SHA-256 hash is stored; expiry up to 30 days; invite pages send no Referer. Email-restricted invites are accepted only by an account whose address was confirmed by email (an auto-confirmed sign-up cannot claim someone else's invite). Opening an invite to an organization you already belong to never consumes it. |
 | SSRF | Only `https://github.com/<owner>/<repo>` is accepted (no ports, credentials, other hosts, extra paths). API requests are built from validated owner/repo. Redirects are followed only to `api.github.com` over https. Repository content is never used as a URL to fetch. |
 | Running untrusted code | Never. Files are read as text. No scripts, builds or binaries are executed. |
 | Resource abuse | One repository per request; caps on files, bytes, request count and time; per-IP rate limits; configurable daily AI quota. |
@@ -101,7 +101,7 @@ npm run lint && npm run typecheck && npm run build
 1. Create a Supabase project.
 2. Apply the migrations in `supabase/migrations/` (Supabase CLI: `npx supabase link --project-ref <ref>` then `npx supabase db push`; or paste each file, in order, into the SQL editor).
 3. Auth > URL Configuration: set **Site URL** to your deployment URL and add `https://<your-domain>/auth/confirm` and `http://localhost:3000/auth/confirm` to **Redirect URLs**.
-4. Email confirmation, choose one: keep it on and change the **Confirm signup** template link to `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email`; or turn it off for a demo deployment. The default Supabase mailer is heavily rate-limited, so for real use configure custom SMTP.
+4. Email confirmation: keep it **on** for real use, with the **Confirm signup** template link set to `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email` and custom SMTP (the default Supabase mailer is heavily rate-limited). For a short demo it can be turned off: sign-up then works without email, but email-restricted invitations will refuse every account (no address has been proven), so use unrestricted single-use links during the demo. Also set **Minimum password length** to 8 so direct API sign-ups follow the same rule as the app.
 5. Set the environment variables below in Vercel and **redeploy**.
 
 Without these variables the app runs as the public demo and the organization pages explain what is missing.
@@ -133,7 +133,7 @@ The Vitest suite covers: authentication redirects and API sign-in enforcement; r
 
 ## 14. Build status
 
-**Phase 1 (done, tested locally): authentication and multi-tenant organizations.** Staff sign up and sign in with email and password (Supabase Auth, cookie sessions refreshed in `proxy.ts`). They create organizations, invite colleagues with single-use links, switch organizations, and manage five roles (Owner, Admin, Recruiter, Reviewer, Viewer). Every rule is enforced twice: server-side checks before each mutation, and Postgres row-level security. Tenant isolation is proven by automated tests with two organizations (`tests/db/`). Live analysis APIs require sign-in when accounts are enabled.
+**Phase 1 (done; audited on the live deployment and hosted database, see `docs/phase1-audit.md`): authentication and multi-tenant organizations.** Staff sign up and sign in with email and password (Supabase Auth, cookie sessions refreshed in `proxy.ts`). They create organizations, invite colleagues with single-use links, switch organizations, and manage five roles (Owner, Admin, Recruiter, Reviewer, Viewer). Every rule is enforced twice: server-side checks before each mutation, and Postgres row-level security. Tenant isolation is proven by automated tests with two organizations (`tests/db/`). Live analysis APIs require sign-in when accounts are enabled.
 
 **Not built yet:** vacancies, candidates and evaluations are still stored in the browser (public demo) and move to the database in Phase 2, together with private resume storage and audit logs. DOCX, OCR and additional repository providers are later.
 

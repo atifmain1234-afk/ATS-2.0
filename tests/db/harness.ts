@@ -15,7 +15,7 @@ const SUPABASE_STUBS = `
 create role anon nologin;
 create role authenticated nologin;
 create schema auth;
-create table auth.users (id uuid primary key, email text);
+create table auth.users (id uuid primary key, email text, email_confirmed_at timestamptz, confirmation_sent_at timestamptz);
 create function auth.uid() returns uuid language sql stable as $$
   select nullif(coalesce(
     nullif(current_setting('request.jwt.claim.sub', true), ''),
@@ -36,8 +36,15 @@ export async function freshDb(): Promise<PGlite> {
   return db;
 }
 
-export async function addUser(db: PGlite, id: string, email: string) {
-  await db.query("insert into auth.users (id, email) values ($1, $2)", [id, email]);
+/**
+ * Adds a user. By default the user proved control of the mailbox (a confirmation email was sent and
+ * confirmed), as on a project with "Confirm email" on. `autoconfirmed` mimics a project with it off:
+ * Supabase sets email_confirmed_at at sign-up but never sends a confirmation email.
+ */
+export async function addUser(db: PGlite, id: string, email: string, verification: "verified" | "autoconfirmed" | "unconfirmed" = "verified") {
+  const confirmed = verification === "unconfirmed" ? null : new Date().toISOString();
+  const sent = verification === "verified" ? new Date().toISOString() : null;
+  await db.query("insert into auth.users (id, email, email_confirmed_at, confirmation_sent_at) values ($1, $2, $3, $4)", [id, email, confirmed, sent]);
 }
 
 export type Who = { id: string } | "anon";

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { authorize, currentUser, UUID_RE } from "@/lib/auth/session";
-import { canChangeRole, canRemove, invitableRoles, isRole, type Role } from "@/lib/auth/permissions";
+import { ROLE_LABEL, SOLE_OWNER_MESSAGE, canRemove, invitableRoles, isRole, roleChangeDenial, type Role } from "@/lib/auth/permissions";
 import { isWellFormedToken, newInviteToken } from "@/lib/auth/invite-token";
 import { toUserError, type ActionResult } from "@/lib/auth/action-result";
 
@@ -74,15 +74,29 @@ export async function createInvite(orgId: string, _: ActionResult, form: FormDat
     const { supabase, user, role } = await authorize(orgId, "members.invite");
     const wanted = parsed.data.role;
     if (!isRole(wanted) || !invitableRoles(role).includes(wanted)) return { error: "Your role cannot invite people with that role." };
+    const email = parsed.data.email || null;
+    if (email) {
+      if (user.email?.toLowerCase() === email) return { error: "That is your own email address. You are already a member." };
+      const { data: members, error: mErr } = await supabase.from("organization_members").select("email").eq("organization_id", orgId);
+      if (mErr) throw mErr;
+      if ((members ?? []).some((m: { email: string | null }) => m.email?.toLowerCase() === email)) {
+        return { error: "That person is already a member of this organization." };
+      }
+      const { data: open, error: iErr } = await supabase.from("organization_invites").select("id")
+        .eq("organization_id", orgId).eq("email", email).is("used_at", null).gt("expires_at", new Date().toISOString());
+      if (iErr) throw iErr;
+      if (open?.length) return { error: "An open invitation for this email already exists. Revoke it before creating a new one." };
+    }
     const { token, hash } = newInviteToken();
     const { error } = await supabase.from("organization_invites").insert({
-      organization_id: orgId, role: wanted, email: parsed.data.email || null, token_hash: hash,
+      organization_id: orgId, role: wanted, email, token_hash: hash,
       expires_at: new Date(Date.now() + parsed.data.days * 86_400_000).toISOString(), created_by: user.id,
     });
     if (error) throw error;
     revalidatePath(`/orgs/${orgId}`);
     // The raw token is returned once to the inviter and never stored.
-    return { message: "Invitation created. Copy this link now; it will not be shown again.", link: `${await origin()}/invite/${token}` };
+    const note = email ? ` Only ${email} can use it, after confirming that address.` : " Anyone holding it can join, so share it privately.";
+    return { message: `Invitation created. Copy this link now; it will not be shown again.${note}`, link: `${await origin()}/invite/${token}` };
   } catch (e) {
     return { error: toUserError(e, "createInvite") };
   }
@@ -102,6 +116,12 @@ export async function revokeInvite(orgId: string, inviteId: string, _?: ActionRe
   return { message: "Invitation revoked." };
 }
 
+async function ownerCount(supabase: Awaited<ReturnType<typeof createClient>>, orgId: string): Promise<number> {
+  const { data, error } = await supabase.from("organization_members").select("user_id").eq("organization_id", orgId).eq("role", "owner");
+  if (error) throw error;
+  return data?.length ?? 0;
+}
+
 async function targetRole(supabase: Awaited<ReturnType<typeof createClient>>, orgId: string, userId: string): Promise<Role | null> {
   const { data } = await supabase.from("organization_members").select("role").eq("organization_id", orgId).eq("user_id", userId).maybeSingle();
   return isRole(data?.role) ? data.role : null;
@@ -114,7 +134,10 @@ export async function changeMemberRole(orgId: string, userId: string, _: ActionR
     const { supabase, role } = await authorize(orgId, "members.manage");
     const from = await targetRole(supabase, orgId, userId);
     if (!from) return { error: "Member not found." };
-    if (!canChangeRole(role, from, to)) return { error: "Your role cannot make that change." };
+    if (from === to) return { message: `No change: this member's role is already ${ROLE_LABEL[to]}.` };
+    const denial = roleChangeDenial(role, from, to);
+    if (denial) return { error: denial };
+    if (from === "owner" && (await ownerCount(supabase, orgId)) <= 1) return { error: SOLE_OWNER_MESSAGE };
     const { data, error } = await supabase.from("organization_members").update({ role: to }).eq("organization_id", orgId).eq("user_id", userId).select("user_id");
     if (error) throw error;
     if (!data?.length) return { error: "You don't have permission to do that." };
@@ -134,6 +157,7 @@ export async function removeMember(orgId: string, userId: string, _?: ActionResu
     const target = await targetRole(supabase, orgId, userId);
     if (!target) return { error: "Member not found." };
     if (!canRemove(role, target, self)) return { error: "Your role cannot remove this member." };
+    if (target === "owner" && (await ownerCount(supabase, orgId)) <= 1) return { error: SOLE_OWNER_MESSAGE };
     const { data, error } = await supabase.from("organization_members").delete().eq("organization_id", orgId).eq("user_id", userId).select("user_id");
     if (error) throw error;
     if (!data?.length) return { error: "You don't have permission to do that." };
