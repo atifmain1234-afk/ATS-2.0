@@ -55,40 +55,61 @@ export function claimIsGrounded(claim: string, resume: string): boolean {
   return w.filter((x) => have.has(x)).length / w.length >= 0.6;
 }
 
-async function generate(userPrompt: string): Promise<string | null> {
+/** Current default (configurable with GEMINI_MODEL). The retired gemini-2.0-flash is no longer used. */
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const geminiModel = () => process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+
+export interface GenerateOptions {
+  /** Shared quota check (for example the organization's daily allowance in the database). */
+  take?: () => Promise<boolean>;
+  maxOutputTokens?: number;
+}
+
+/**
+ * One Gemini call. Server-side key in a header, 12 s timeout, one retry on 429/5xx, schema-constrained JSON.
+ * Returns null on any failure so callers fall back to deterministic results; nothing is ever invented.
+ */
+export async function generate(userPrompt: string, opts: GenerateOptions = {}): Promise<string | null> {
   if (!aiEnabled()) return null;
-  if (!quota.take()) return null;
-  const model = process.env.GEMINI_MODEL || "gemini-2.0-flash";
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 12_000);
-  try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY as string },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0.1, maxOutputTokens: 1024 },
-      }),
-      signal: ctl.signal,
-      redirect: "error",
-    });
-    if (!res.ok) return null; // quota or provider failure: caller falls back to deterministic rules
-    const j = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-    return j.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(t);
+  if (!quota.take()) return null; // per-instance safety cap
+  if (opts.take && !(await opts.take().catch(() => false))) return null;
+  const model = geminiModel();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 12_000);
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY as string },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0.1, maxOutputTokens: opts.maxOutputTokens ?? 1024 },
+        }),
+        signal: ctl.signal,
+        redirect: "error",
+      });
+      if ((res.status === 429 || res.status >= 500) && attempt === 0) { await new Promise((r) => setTimeout(r, 600)); continue; }
+      if (!res.ok) return null;
+      const j = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+      return j.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
+    } catch {
+      if (attempt === 0) continue;
+      return null;
+    } finally {
+      clearTimeout(t);
+    }
   }
+  return null;
 }
 
 export interface ClaimResult { claims: string[]; source: "gemini" | "rules" }
 
-export async function extractClaimsSmart(resumeText: string): Promise<ClaimResult> {
+export async function extractClaimsSmart(resumeText: string, opts: GenerateOptions = {}): Promise<ClaimResult> {
   const fallback: ClaimResult = { claims: extractClaims(resumeText), source: "rules" };
   const raw = await generate(
     `Task: list up to 8 verifiable technical project or skill claims made in the resume, each copied or lightly shortened from the resume text.\nSchema: {"claims": string[]}\n\n${wrapUntrusted("resume", resumeText.slice(0, 12_000))}`,
+    opts,
   );
   if (!raw) return fallback;
   const parsed = parseModelJson(raw, ClaimsSchema);

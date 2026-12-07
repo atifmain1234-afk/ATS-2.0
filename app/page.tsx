@@ -6,6 +6,7 @@ import { DECISIONS, type Candidate, type Decision, type PresetId, type Rubric, t
 import { sampleWorkspace } from "@/lib/sample";
 import { PRESET_LABELS, jdTitle, parseJD, presetRubric, validateRubric } from "@/lib/rubrics";
 import { scoreCandidate } from "@/lib/scoring";
+import { byRank, isRankable } from "@/lib/engine/compare";
 import { analyzeRepoFor, buildCandidate } from "@/lib/resume";
 import { EMPTY_STATE, browserStore, type WorkspaceState } from "@/lib/store";
 import { Chip, LevelBadge } from "@/components/ui";
@@ -58,7 +59,10 @@ export default function Home() {
 
   const rows = useMemo(() => {
     if (!active || !check?.ok) return [] as { c: Candidate; sc: Scorecard }[];
-    return ws.candidates.filter((c) => c.vacancyId === active.id).map((c) => ({ c, sc: scoreCandidate(c, active.rubric) })).sort((a, b) => b.sc.total - a.sc.total);
+    return ws.candidates.filter((c) => c.vacancyId === active.id).map((c) => ({ c, sc: scoreCandidate(c, active.rubric) }))
+      // Same comparison rule as workspaces: enough coverage first, then score, then coverage.
+      .sort((a, b) => Number(isRankable({ normalised: b.sc.normalised, coverage: b.sc.weightCoverage })) - Number(isRankable({ normalised: a.sc.normalised, coverage: a.sc.weightCoverage }))
+        || byRank({ normalised: a.sc.normalised, coverage: a.sc.weightCoverage }, { normalised: b.sc.normalised, coverage: b.sc.weightCoverage }));
   }, [ws.candidates, active, check]);
   const vacancyCandidates = useMemo(() => (active ? ws.candidates.filter((c) => c.vacancyId === active.id) : []), [ws.candidates, active]);
   const latest = (id: string) => ws.decisions.filter((d) => d.candidateId === id).slice(-1)[0];
@@ -250,7 +254,7 @@ export default function Home() {
                               <td className="py-3 pl-4"><input type="checkbox" checked={cmp.includes(r.c.id)} onChange={() => toggleCmp(r.c.id)} aria-label={`Select ${r.c.name} for comparison`} /></td>
                               <td className="py-3 font-mono text-neutral-500">{i + 1}</td>
                               <td className="py-3"><span className="block font-medium text-white">{r.c.name}</span><span className="block text-xs text-neutral-500">{r.c.archetype}{r.c.sample ? " · demo" : ""}</span></td>
-                              <td className="py-3 font-mono text-lg text-white">{r.sc.total}</td>
+                              <td className="py-3"><span className="font-mono text-lg text-white">{r.sc.total}</span><span className="ml-1.5 text-xs text-neutral-400">on {r.sc.weightCoverage}%</span>{!isRankable({ normalised: r.sc.normalised, coverage: r.sc.weightCoverage }) && <span className="block text-[11px] text-warn">limited evidence, not ranked</span>}</td>
                               <td className="py-3"><LevelBadge l={r.sc.potential} /></td>
                               <td className="py-3 font-mono text-neutral-300">{r.sc.consistency ?? "n/a"}</td>
                               <td className="py-3 font-mono text-neutral-300">{r.sc.confidence}</td>

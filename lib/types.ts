@@ -52,6 +52,10 @@ export interface ClaimAudit {
   /** What this verification could not establish. */
   limitations: string;
   repoUrl?: string;
+  /** Commit the evidence was read at (forensic reports). */
+  commitSha?: string;
+  /** Composite claims are decomposed: one finding per technical feature. */
+  parts?: { concept: string; status: ClaimStatus; evidence: string; files: string[]; excerpts: Excerpt[] }[];
 }
 
 export type PotentialLevel =

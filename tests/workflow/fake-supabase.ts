@@ -62,6 +62,8 @@ class Query implements PromiseLike<Res> {
   private lim: number | null = null;
   private one: "single" | "maybe" | null = null;
   private countMode = false;
+  private head = false;
+  private off: number | null = null;
   private payload: Record<string, unknown>[] = [];
   private patch: Record<string, unknown> = {};
 
@@ -72,7 +74,7 @@ class Query implements PromiseLike<Res> {
   private pa(v: unknown[]) { this.params.push(v); return `$${this.params.length}`; }
 
   select(cols = "*", opts?: { count?: "exact"; head?: boolean }) {
-    if (this.op === null) { this.op = "select"; this.cols = cols; if (opts?.count) this.countMode = true; }
+    if (this.op === null) { this.op = "select"; this.cols = cols; if (opts?.count) this.countMode = true; if (opts?.head) this.head = true; }
     else this.returning = cols;
     return this;
   }
@@ -93,9 +95,10 @@ class Query implements PromiseLike<Res> {
     const cond = (s: string): string => {
       const g = s.match(/^and\((.*)\)$/);
       if (g) return `(${parts(g[1]).map(cond).join(" and ")})`;
-      const m = s.match(/^([a-z_]+)\.(eq|lt|in)\.(.*)$/);
+      const m = s.match(/^([a-z_]+)\.(eq|lt|in|ilike)\.(.*)$/);
       if (!m) throw new Error(`fake-supabase: unsupported or() term "${s}"`);
       if (m[2] === "in") return `${ident(m[1])} = any(${this.pa(m[3].replace(/^\(|\)$/g, "").split(","))})`;
+      if (m[2] === "ilike") return `${ident(m[1])} ilike ${this.p(m[3].replace(/\*/g, "%"))}`;
       return `${ident(m[1])} ${m[2] === "eq" ? "=" : "<"} ${this.p(m[3])}`;
     };
     this.where.push(`(${parts(expr).map(cond).join(" or ")})`);
@@ -103,6 +106,7 @@ class Query implements PromiseLike<Res> {
   }
   order(c: string, o?: { ascending?: boolean }) { this.orderBy.push(`${ident(c)} ${o?.ascending === false ? "desc" : "asc"}`); return this; }
   limit(n: number) { this.lim = n; return this; }
+  range(from: number, to: number) { this.off = from; this.lim = to - from + 1; return this; }
   single() { this.one = "single"; return this; }
   maybeSingle() { this.one = "maybe"; return this; }
 
@@ -113,7 +117,7 @@ class Query implements PromiseLike<Res> {
     switch (this.op) {
       case "select":
         if (this.countMode) return `select count(*)::int as count from ${t}${w}`;
-        return `select ${selectList(this.cols)} from ${t}${w}${this.orderBy.length ? ` order by ${this.orderBy.join(", ")}` : ""}${this.lim !== null ? ` limit ${this.lim}` : ""}`;
+        return `select ${selectList(this.cols)} from ${t}${w}${this.orderBy.length ? ` order by ${this.orderBy.join(", ")}` : ""}${this.lim !== null ? ` limit ${this.lim}` : ""}${this.off !== null ? ` offset ${this.off}` : ""}`;
       case "insert": {
         const keys = Object.keys(this.payload[0]);
         const values = this.payload.map((r) => `(${keys.map((k) => this.p(r[k])).join(", ")})`).join(", ");
@@ -132,7 +136,13 @@ class Query implements PromiseLike<Res> {
     const sql = this.sql();
     const { rows, err } = await run(this.db, this.user, sql, this.params);
     if (err) return { data: null, error: err };
-    if (this.countMode) return { data: null, error: null, count: Number(rows[0].count) };
+    if (this.countMode) {
+      const count = Number(rows[0].count);
+      if (this.head) return { data: null, error: null, count };
+      this.countMode = false; // same filters, now fetch the rows
+      const d = await run(this.db, this.user, this.sql(), this.params);
+      return d.err ? { data: null, error: d.err } : { data: d.rows, error: null, count };
+    }
     if ((this.op === "update" || this.op === "insert" || this.op === "delete") && !this.returning) return { data: null, error: null };
     if (this.one) {
       if (rows.length > 1 || (this.one === "single" && rows.length === 0)) return { data: null, error: { message: `JSON object requested, ${rows.length} rows returned`, code: "PGRST116" } };
@@ -171,6 +181,12 @@ export function fakeSupabase(db: PGlite, user: User, files: Map<string, Uint8Arr
           async download(path: string) {
             if (!(await objectVisible(path)) || !files.has(path)) return { data: null, error: { message: "Object not found" } };
             return { data: new Blob([files.get(path)! as BlobPart]), error: null };
+          },
+          async remove(paths: string[]) {
+            const { rows, err } = await run(db, user, "delete from storage.objects where bucket_id = 'resumes' and name = any($1) returning name", [paths]);
+            if (err) return { data: null, error: err };
+            for (const r of rows) files.delete(String(r.name));
+            return { data: rows.map((r) => ({ name: r.name })), error: null };
           },
           async createSignedUrl(path: string, ttl: number) {
             if (!(await objectVisible(path))) return { data: null, error: { message: "Object not found" } };

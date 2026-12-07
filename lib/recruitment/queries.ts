@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import type { createClient } from "@/lib/supabase/server";
 import type { PotentialLevel, Rubric } from "@/lib/types";
 import type { StoredEvaluation } from "./service";
+import { byRank, isRankable } from "@/lib/engine/compare";
 
 type DB = Awaited<ReturnType<typeof createClient>>;
 
@@ -53,7 +54,7 @@ export async function loadRanking(db: DB, vacancyId: string, rubricVersionId: st
   if (!list.length) return [];
   const [cands, evals, docs] = await Promise.all([
     db.from("candidates").select("id, full_name, email").in("id", [...new Set(list.map((a) => a.candidate_id))]),
-    db.from("evaluations").select("id, application_id, rubric_version_id, awarded, assessable, normalised, coverage, created_at, potential:result->>potential, confidence:result->>confidence")
+    db.from("evaluations").select("id, application_id, rubric_version_id, awarded, assessable, normalised, coverage, created_at, signed, potential:result->>potential, confidence:result->>confidence")
       .eq("vacancy_id", vacancyId).order("created_at", { ascending: false }).limit(5000),
     db.from("candidate_documents").select("id, status").in("id", list.map((a) => a.document_id).filter(Boolean)),
   ]);
@@ -62,7 +63,8 @@ export async function loadRanking(db: DB, vacancyId: string, rubricVersionId: st
   const docStatus = new Map((docs.data ?? []).map((d) => [d.id, d.status as string]));
   const latest = new Map<string, EvalSummary>();
   const anyEval = new Set<string>();
-  for (const e of (evals.data ?? []) as unknown as (EvalSummary & { confidence: string })[]) {
+  for (const e of (evals.data ?? []) as unknown as (EvalSummary & { confidence: string; signed: boolean })[]) {
+    if (!e.signed) continue; // only results recorded through the signed, validated path count
     anyEval.add(e.application_id);
     if (e.rubric_version_id === rubricVersionId && !latest.has(e.application_id)) {
       latest.set(e.application_id, { ...e, awarded: Number(e.awarded), normalised: e.normalised === null ? null : Number(e.normalised), confidence: Number(e.confidence) });
@@ -73,12 +75,50 @@ export async function loadRanking(db: DB, vacancyId: string, rubricVersionId: st
     status: a.status, current: latest.get(a.id) ?? null, olderVersionOnly: !latest.has(a.id) && anyEval.has(a.id),
     documentStatus: a.document_id ? docStatus.get(a.document_id) ?? null : null,
   }));
-  // Ranked by normalised score; candidates with nothing assessable come last (not ranked as zero).
-  return rows.sort((x, y) => (y.current?.normalised ?? -1) - (x.current?.normalised ?? -1) || x.name.localeCompare(y.name));
+  // Ranked candidates first (enough coverage, by score then coverage); the rest after, never ranked as zero.
+  return rows.sort((x, y) => {
+    const rx = isRankable(x.current), ry = isRankable(y.current);
+    if (rx !== ry) return rx ? -1 : 1;
+    return (rx ? byRank(x.current!, y.current!) : 0) || x.name.localeCompare(y.name);
+  });
 }
 
 export async function loadEvaluation(db: DB, id: string): Promise<StoredEvaluation & { id: string; created_at: string; rubric_version_id: string }> {
   const r = await db.from("evaluations").select("id, created_at, rubric_version_id, result").eq("id", id).single();
   if (r.error) fail("evaluation", r.error);
   return { ...(r.data!.result as StoredEvaluation), id: r.data!.id, created_at: r.data!.created_at, rubric_version_id: r.data!.rubric_version_id };
+}
+
+export const PAGE_SIZE = 25;
+
+/** Organization-wide candidate search with filters and pagination (RLS-scoped). */
+export async function searchCandidates(db: DB, orgId: string, f: { q?: string; status?: string; vacancyId?: string; page?: number }) {
+  const page = Math.max(0, Math.min(1000, f.page ?? 0));
+  let ids: string[] | null = null;
+  if (f.status || f.vacancyId) {
+    let a = db.from("applications").select("candidate_id").eq("organization_id", orgId).limit(5000);
+    if (f.status) a = a.eq("status", f.status);
+    if (f.vacancyId) a = a.eq("vacancy_id", f.vacancyId);
+    const r = await a;
+    if (r.error) fail("applications", r.error);
+    ids = [...new Set((r.data ?? []).map((x) => x.candidate_id as string))];
+    if (!ids.length) return { rows: [], total: 0, page };
+  }
+  let c = db.from("candidates").select("id, full_name, email, created_at, corrected_at", { count: "exact" }).eq("organization_id", orgId);
+  // Strip PostgREST filter syntax characters so the search term can only ever be a search term.
+  const q = (f.q ?? "").replace(/[,()%*\\:."']/g, " ").trim().slice(0, 60);
+  if (q) c = c.or(`full_name.ilike.*${q}*,email_norm.ilike.*${q.toLowerCase()}*`);
+  if (ids) c = c.in("id", ids);
+  const res = await c.order("created_at", { ascending: false }).range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE - 1);
+  if (res.error) fail("candidates", res.error);
+  const list = res.data ?? [];
+  const apps = list.length ? await db.from("applications").select("id, candidate_id, vacancy_id, status").in("candidate_id", list.map((x) => x.id)) : { data: [], error: null };
+  if (apps.error) fail("applications", apps.error);
+  const vacs = apps.data?.length ? await db.from("vacancies").select("id, title").in("id", [...new Set(apps.data.map((a) => a.vacancy_id))]) : { data: [], error: null };
+  if (vacs.error) fail("vacancies", vacs.error);
+  const title = new Map((vacs.data ?? []).map((v) => [v.id, v.title as string]));
+  return {
+    page, total: res.count ?? 0,
+    rows: list.map((c) => ({ ...c, applications: (apps.data ?? []).filter((a) => a.candidate_id === c.id).map((a) => ({ id: a.id as string, vacancyId: a.vacancy_id as string, vacancy: title.get(a.vacancy_id) ?? "", status: a.status as string })) })),
+  };
 }

@@ -12,7 +12,7 @@ export const ACTIONS = [
   "org.view", "org.rename", "org.delete",
   "members.view", "members.invite", "members.manage",
   // Used from Phase 2 onwards; defined now so the matrix is reviewed once.
-  "vacancies.manage", "candidates.upload", "evaluations.run", "assessments.write", "decisions.write", "audit.view", "reports.export",
+  "vacancies.manage", "candidates.upload", "candidates.delete", "evaluations.run", "assessments.write", "decisions.write", "audit.view", "reports.export",
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -25,6 +25,7 @@ const MATRIX: Record<Action, readonly Role[]> = {
   "members.manage": ["owner", "admin"],
   "vacancies.manage": ["owner", "admin", "recruiter"],
   "candidates.upload": ["owner", "admin", "recruiter"],
+  "candidates.delete": ["owner", "admin"],
   "evaluations.run": ["owner", "admin", "recruiter"],
   "assessments.write": ["owner", "admin", "recruiter", "reviewer"],
   "decisions.write": ["owner", "admin", "recruiter", "reviewer"],

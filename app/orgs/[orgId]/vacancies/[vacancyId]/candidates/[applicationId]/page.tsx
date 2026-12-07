@@ -13,6 +13,11 @@ import { assessCriterion, correctCandidate, evaluateOne, recordDecision } from "
 import ActionForm, { Submit } from "@/components/auth/ActionForm";
 import { Field } from "@/components/auth/Field";
 import { LevelBadge, Meter, toneFor } from "@/components/ui";
+import { rankReason } from "@/lib/engine/compare";
+import { latestVerifications } from "@/lib/forensics/service";
+import { aiInsightAction, deleteCandidateAction, verifyRepoAction } from "../../../../workflow-actions";
+import { StatusPill } from "@/components/ui";
+import type { AiAssessment } from "@/lib/ai-assist";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Scorecard · ATS 2.0" };
@@ -41,21 +46,24 @@ export default async function Scorecard({ params }: { params: Promise<{ orgId: s
   const app = appRes.data;
   if (!app) notFound();
 
-  const [cand, doc, evals, versions, decisions, members] = await Promise.all([
+  const [cand, doc, evals, versions, decisions, members, reports, insight] = await Promise.all([
     supabase.from("candidates").select("full_name, email, phone, profile, corrected_at").eq("id", app.candidate_id).single(),
     app.document_id ? supabase.from("candidate_documents").select("id, file_name, status, pages, page_texts, diagnostics, error").eq("id", app.document_id).single() : Promise.resolve({ data: null, error: null }),
-    supabase.from("evaluations").select("id, rubric_version_id, created_at, created_by, awarded, assessable, normalised, coverage, engine_version").eq("application_id", applicationId).order("created_at", { ascending: false }).limit(50),
+    supabase.from("evaluations").select("id, rubric_version_id, created_at, created_by, awarded, assessable, normalised, coverage, engine_version, signed").eq("application_id", applicationId).order("created_at", { ascending: false }).limit(50),
     supabase.from("rubric_versions").select("id, version").eq("vacancy_id", vacancyId),
     supabase.from("hiring_decisions").select("id, decision, previous_status, reason, decided_by_email, decided_at").eq("application_id", applicationId).order("decided_at", { ascending: false }),
     supabase.from("organization_members").select("user_id, email").eq("organization_id", orgId),
+    latestVerifications(supabase, app.candidate_id),
+    supabase.from("ai_insights").select("model, output, validation, created_at").eq("application_id", applicationId).eq("kind", "assessment").order("created_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
-  for (const r of [cand, doc, evals, versions, decisions, members]) if (r.error) throw new Error(`Could not load scorecard: ${r.error.message}`);
+  for (const r of [cand, doc, evals, versions, decisions, members, insight]) if (r.error) throw new Error(`Could not load scorecard: ${r.error.message}`);
+  const ai = insight.data as { model: string; output: Omit<AiAssessment, "requirements"> & { requirements: AiAssessment["requirements"] }; validation: Record<string, number>; created_at: string } | null;
   const c = cand.data!;
   const profile = readProfile(c.profile);
   const d = doc.data as { id: string; file_name: string; status: string; pages: number | null; page_texts: string[] | null; diagnostics: Diagnostic[]; error: string | null } | null;
   const vnum = new Map((versions.data ?? []).map((v) => [v.id, v.version as number]));
   const who = new Map((members.data ?? []).map((m) => [m.user_id, m.email as string | null]));
-  const currentId = (evals.data ?? []).find((e) => e.rubric_version_id === vac.rubric?.id)?.id;
+  const currentId = (evals.data ?? []).find((e) => e.rubric_version_id === vac.rubric?.id && e.signed)?.id;
   let ev: StoredEvaluation | null = null;
   if (currentId) {
     const r = await supabase.from("evaluations").select("result").eq("id", currentId).single();
@@ -93,13 +101,15 @@ export default async function Scorecard({ params }: { params: Promise<{ orgId: s
             <div className="panel flex min-w-[190px] flex-col items-center justify-center p-5 text-center">
               <p className="label">Score</p>
               <p className="font-mono text-5xl font-semibold text-white">{ev.normalised ?? "—"}</p>
+              <p className="text-sm font-medium text-neutral-200">on {ev.coverage}% of the rubric</p>
               <p className="mb-2 text-xs text-neutral-500">{ev.awarded} of {ev.assessable} assessable points</p>
               <LevelBadge l={ev.potential} />
             </div>
             <div className="panel space-y-3 p-5">
               <Meter label="Coverage: share of the rubric that could be assessed" value={ev.coverage} tone={toneFor(ev.coverage)} />
               <Meter label="Evidence confidence" value={ev.confidence} tone={toneFor(ev.confidence)} />
-              <p className="text-xs text-neutral-500">Rubric version {ev.rubricVersion} · engine {ev.engineVersion}. Criteria without evidence are excluded, never scored zero. Scores inform a human decision; they never make one.</p>
+              {rankReason(ev) && <p className="text-xs text-warn">Not ranked: {rankReason(ev)}</p>}
+              <p className="text-xs text-neutral-500">Rubric version {ev.rubricVersion} · engine {ev.engineVersion} · signed server result, validated by the database. Criteria without evidence are excluded, never scored zero. Scores inform a human decision; they never make one.</p>
               {can(role, "evaluations.run") && <ActionForm action={evaluateOne.bind(null, orgId, applicationId)} inline><Submit>Re-evaluate</Submit></ActionForm>}
             </div>
           </section>
@@ -112,7 +122,7 @@ export default async function Scorecard({ params }: { params: Promise<{ orgId: s
                 <li key={x.id} className="space-y-2 px-4 py-3 text-sm">
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="flex-1 font-medium text-neutral-100">{x.label}</span>
-                    <span className={`rounded-md border px-2 py-0.5 text-xs ${STATUS_CHIP[x.status]}`}>{x.status === "scored" ? "Scored" : x.status === "pending" ? (x.pending === "integration" ? "Pending integration" : "Awaiting reviewer") : "Not available, excluded"}</span>
+                    <span className={`rounded-md border px-2 py-0.5 text-xs ${STATUS_CHIP[x.status]}`}>{x.status === "scored" ? "Scored" : x.status === "pending" ? (x.pending === "integration" ? "Pending integration" : x.pending === "verification" ? "Awaiting repository verification" : "Awaiting reviewer") : "Not available, excluded"}</span>
                     <span className="font-mono text-neutral-100">{x.points === null ? "—" : x.points}/{x.max}</span>
                   </div>
                   <p className="text-xs text-neutral-400">{x.explanation}{x.confidence ? ` Confidence: ${x.confidence}.` : ""}</p>
@@ -148,6 +158,64 @@ export default async function Scorecard({ params }: { params: Promise<{ orgId: s
           </section>
         </>
       )}
+
+      <section className="panel p-5" aria-labelledby="forensic">
+        <h4 id="forensic" className="text-sm font-semibold text-white">Repository verification</h4>
+        <p className="mt-1 text-xs text-neutral-500">Static inspection through the GitHub API, pinned to one commit; code is read as text and never run. Each finding cites files and excerpts that were checked against the snapshot. A private or missing repository is never a negative signal.</p>
+        {profile.repos.length === 0 ? <p className="mt-3 text-sm text-neutral-400">No public repository link. Add one under “Correct extracted information” if the candidate shares one.</p> : (
+          <ul className="mt-3 space-y-4">
+            {profile.repos.map((url) => {
+              const rep = reports.find((r) => r.repo_url.toLowerCase() === url.toLowerCase());
+              return (
+                <li key={url} className="rounded-lg border border-ink-700 p-3 text-sm">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <a href={url} target="_blank" rel="noreferrer noopener" className="flex-1 truncate font-mono text-xs text-neutral-200 hover:underline">{url}</a>
+                    {rep && <span className="text-xs text-neutral-400">{rep.status === "completed" ? <>commit <a className="font-mono underline" href={`${url}/tree/${rep.commit_sha}`} target="_blank" rel="noreferrer noopener">{rep.commit_sha!.slice(0, 7)}</a> · {String(rep.context.filesInspected ?? 0)} file(s) inspected{rep.context.truncated ? " · large tree sampled" : ""}</> : rep.status === "unavailable" ? "Not accessible (not a negative signal)" : `Failed: ${rep.error}`} · {new Date(rep.created_at).toLocaleString()}</span>}
+                    {can(role, "evaluations.run") && <ActionForm action={verifyRepoAction.bind(null, orgId, applicationId, url)} inline><Submit>{rep ? "Verify again" : "Verify repository"}</Submit></ActionForm>}
+                  </div>
+                  {rep?.status === "completed" && (
+                    <ul className="mt-3 divide-y divide-ink-800">
+                      {rep.findings.length === 0 && <li className="py-2 text-xs text-neutral-500">No checkable claims were extracted from the resume; skills evidenced in code: {rep.evidenced_skills.join(", ") || "none"}.</li>}
+                      {rep.findings.map((f, i) => (
+                        <li key={i} className="space-y-1 py-2">
+                          <div className="flex items-start gap-2"><StatusPill s={f.status} /><span className="text-neutral-200">{f.claim}</span></div>
+                          <p className="text-xs text-neutral-400">{f.evidence}</p>
+                          {f.parts && <ul className="ml-3 text-xs text-neutral-400">{f.parts.map((p) => <li key={p.concept}>{p.concept}: <span className="text-neutral-200">{p.status}</span>{p.files.length ? ` (${p.files.slice(0, 2).join(", ")})` : ""}</li>)}</ul>}
+                          {f.excerpts.map((e, j) => <pre key={j} className="overflow-x-auto rounded bg-ink-950 p-2 text-[11px] text-neutral-300"><a className="underline" href={`${url}/blob/${rep.commit_sha}/${e.file}#L${e.line}`} target="_blank" rel="noreferrer noopener">{e.file}:{e.line}</a>{"\n"}{e.text}</pre>)}
+                          <p className="text-[11px] text-neutral-500">{f.limitations}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {rep?.status === "completed" && rep.questions.length > 0 && (
+                    <div className="mt-2"><p className="label mb-1">Interview questions from this code</p><ol className="list-decimal space-y-1 pl-5 text-xs text-neutral-300">{rep.questions.map((q, i) => <li key={i}>{q.q} <span className="font-mono text-neutral-500">[{q.anchor}]</span></li>)}</ol></div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className="panel p-5" aria-labelledby="ai">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h4 id="ai" className="text-sm font-semibold text-white">AI reading notes <span className="ml-1 rounded border border-warn/40 px-1.5 py-px text-[10px] font-normal text-warn">AI-generated · unverified · not used in scoring</span></h4>
+            <p className="mt-1 text-xs text-neutral-500">Gemini reads the resume with contact details, name and links removed. Quotes are checked against the resume, claims must be grounded, and the model can never mark a skill as evidenced in code.</p>
+          </div>
+          {can(role, "evaluations.run") && ev && <ActionForm action={aiInsightAction.bind(null, orgId, applicationId)} inline><Submit>{ai ? "Refresh AI notes" : "Generate AI notes"}</Submit></ActionForm>}
+        </div>
+        {!ai ? <p className="mt-3 text-sm text-neutral-500">No AI notes yet.</p> : (
+          <div className="mt-3 space-y-3 text-sm">
+            <p className="text-neutral-200">{ai.output.summary}</p>
+            {ai.output.requirements.length > 0 && <table className="w-full text-xs"><tbody className="divide-y divide-ink-800">{ai.output.requirements.map((r) => (
+              <tr key={r.skill}><td className="py-1.5 pr-3 text-neutral-200">{r.skill}</td><td className="py-1.5 pr-3 text-neutral-400">{r.assessment.replace("_", " ")}</td><td className="py-1.5 text-neutral-400">{r.quote ? <q>{r.quote}</q> : null} {r.note}</td></tr>))}</tbody></table>}
+            {ai.output.concerns.length > 0 && <div><p className="label mb-1">To check</p><ul className="list-disc pl-5 text-xs text-neutral-300">{ai.output.concerns.map((c, i) => <li key={i}>{c}</li>)}</ul></div>}
+            {ai.output.questions.length > 0 && <div><p className="label mb-1">Suggested questions</p><ol className="list-decimal pl-5 text-xs text-neutral-300">{ai.output.questions.map((q, i) => <li key={i}>{q.q} <span className="font-mono text-neutral-500">[{q.anchor}]</span></li>)}</ol></div>}
+            <p className="text-[11px] text-neutral-500">{ai.model} · {new Date(ai.created_at).toLocaleString()} · removed by validation: {Object.entries(ai.validation).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(", ") || "nothing"}</p>
+          </div>
+        )}
+      </section>
 
       <section className="panel p-5" aria-labelledby="dec">
         <h4 id="dec" className="text-sm font-semibold text-white">Hiring decision</h4>
@@ -202,6 +270,7 @@ export default async function Scorecard({ params }: { params: Promise<{ orgId: s
               <Field label="Skills (comma-separated, names from the rubric skill list)" name="skills" defaultValue={profile.skills.map((s) => s.name).join(", ")} maxLength={1000} />
               <label className="grid gap-1 text-xs text-neutral-400">Education (one per line)<textarea name="education" rows={3} defaultValue={profile.education.map((x) => x.value).join("\n")} className={input} /></label>
               <label className="grid gap-1 text-xs text-neutral-400">Experience (one per line, e.g. “Data Analyst, 2 years”)<textarea name="experience" rows={4} defaultValue={profile.experience.map((x) => x.value).join("\n")} className={input} /></label>
+              <label className="grid gap-1 text-xs text-neutral-400">Public GitHub repositories (one per line)<textarea name="repos" rows={2} defaultValue={profile.repos.join("\n")} className={input} /></label>
               <Submit>Save corrections</Submit>
             </ActionForm>
           </details>
@@ -228,13 +297,25 @@ export default async function Scorecard({ params }: { params: Promise<{ orgId: s
               <li key={e.id} className="flex flex-wrap gap-3 py-2 text-neutral-300">
                 <span className="font-mono">v{vnum.get(e.rubric_version_id) ?? "?"}</span>
                 <span className="font-mono">{e.normalised ?? "—"}</span>
-                <span className="text-xs text-neutral-500">{Number(e.awarded)}/{e.assessable} pts · coverage {e.coverage}% · engine {e.engine_version}</span>
+                <span className="text-xs text-neutral-500">{Number(e.awarded)}/{e.assessable} pts · coverage {e.coverage}% · engine {e.engine_version}{e.signed ? "" : " · unsigned (not used)"}</span>
                 <span className="flex-1 text-right text-xs text-neutral-500">{who.get(e.created_by) ?? "Former member"} · {new Date(e.created_at).toLocaleString()}{e.rubric_version_id === vac.rubric?.id ? "" : " · older rubric"}</span>
               </li>
             ))}
           </ul>
         </section>
       )}
+
+      {can(role, "candidates.delete") && (
+        <section className="panel border-bad/40 p-5" aria-labelledby="del">
+          <h4 id="del" className="text-sm font-semibold text-bad">Delete candidate</h4>
+          <p className="mt-1 text-xs text-neutral-400">Permanently deletes this person from the organization: resume files, extracted data, every application, evaluation, reviewer score, decision, forensic report and AI note. The audit log keeps only that a deletion happened and who did it.</p>
+          <ActionForm action={deleteCandidateAction.bind(null, orgId, applicationId)} className="mt-3 grid max-w-sm gap-2">
+            <Field label="Type DELETE to confirm" name="confirm" required autoComplete="off" />
+            <Submit variant="danger">Delete permanently</Submit>
+          </ActionForm>
+        </section>
+      )}
+
     </div>
   );
 }

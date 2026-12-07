@@ -10,7 +10,7 @@ declare
   o_a uuid; o_b uuid; v_a uuid; v_b uuid; rv_a uuid; c_a uuid; c_b uuid; app_a uuid; app_b uuid; d_a uuid := gen_random_uuid();
   rubric jsonb := '{"kind":"role","preset":"software","title":"T","required":["React"],"preferred":[],"items":[
     {"id":"technical_skills","label":"Skills","max":60,"assess":"auto"},{"id":"practical","label":"Task","max":40,"assess":"human"}]}';
-  n int; who uuid; r text[] := '{}'; ok boolean;
+  n int; who uuid; r text[] := '{}'; ok boolean; payload text; sig text;
 begin
   insert into auth.users (id, email, email_confirmed_at, confirmation_sent_at) values
     (u_oa, 'm2-owner-a@example.com', now(), now()), (u_ra, 'm2-recruiter-a@example.com', now(), now()),
@@ -95,11 +95,26 @@ begin
   select count(*) into n from public.hiring_decisions where application_id = app_a and previous_status = 'new' and decided_by = u_rv;
   select status = 'shortlisted' into ok from public.applications where id = app_a;
   r := r || case when n = 1 and ok then 'PASS decision recorded with previous status and attribution' else 'FAIL decision bookkeeping' end;
+  -- Evaluation integrity: direct writes are refused for everyone; only signed, validated results are recorded.
+  payload := jsonb_build_object('v', 1, 'kind', 'evaluation', 'actor', u_ra, 'issued_at', (extract(epoch from now()) * 1000)::bigint,
+    'nonce', gen_random_uuid(), 'application_id', app_a, 'rubric_version_id', rv_a, 'engine_version', 'hosted-check', 'inputs_hash', repeat('b', 64),
+    'result', jsonb_build_object('criteria', jsonb_build_array(
+        jsonb_build_object('id', 'technical_skills', 'max', 60, 'assess', 'auto', 'status', 'not_available', 'points', null),
+        jsonb_build_object('id', 'practical', 'max', 40, 'assess', 'human', 'status', 'scored', 'points', 30)),
+      'awarded', 30, 'assessable', 40, 'coverage', 40, 'normalised', 75))::text;
+  select encode(private.hmac_sha256(convert_to(s.value, 'UTF8'), convert_to(payload, 'UTF8')), 'hex') into sig from private.app_secrets s where s.name = 'evaluation_signing_key';
   perform set_config('request.jwt.claims', json_build_object('sub', u_ra, 'role', 'authenticated')::text, true);
   set local role authenticated;
-  insert into public.evaluations (organization_id, vacancy_id, application_id, rubric_version_id, engine_version, result, awarded, assessable, normalised, coverage)
-    values (o_a, v_a, app_a, rv_a, '2.0.0', '{}', 40, 60, 66.67, 60);
-  r := r || 'PASS recruiter wrote an evaluation'::text;
+  begin insert into public.evaluations (organization_id, vacancy_id, application_id, rubric_version_id, engine_version, result, awarded, assessable, normalised, coverage)
+    values (o_a, v_a, app_a, rv_a, 'forged', '{}', 60, 60, 100, 60); r := r || 'FAIL recruiter wrote an evaluation directly'::text;
+  exception when others then r := r || ('PASS direct evaluation writes refused: ' || sqlerrm); end;
+  begin perform public.record_evaluation(payload, repeat('0', 64)); r := r || 'FAIL forged signature accepted'::text;
+  exception when others then r := r || ('PASS forged signature rejected: ' || sqlerrm); end;
+  begin perform public.record_evaluation(replace(payload, '"awarded": 30', '"awarded": 40'), sig); r := r || 'FAIL tampered payload accepted'::text;
+  exception when others then r := r || ('PASS tampered payload rejected: ' || sqlerrm); end;
+  perform public.record_evaluation(payload, sig);
+  select count(*) into n from public.evaluations where application_id = app_a and signed and created_by = u_ra and normalised = 75;
+  r := r || case when n = 1 then 'PASS signed evaluation recorded with provenance' else 'FAIL signed evaluation missing' end;
   begin update public.evaluations set awarded = 60 where application_id = app_a; r := r || 'FAIL evaluation edited'::text;
   exception when others then r := r || ('PASS evaluations are append-only: ' || sqlerrm); end;
   begin update public.applications set status = 'selected' where id = app_a; r := r || 'FAIL status set directly'::text;

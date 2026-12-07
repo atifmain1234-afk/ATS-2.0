@@ -1,7 +1,15 @@
 import type { ClaimAudit, ClaimStatus, Excerpt, RepoSnapshot } from "./types";
 import { evidencedSkills } from "./skills";
 
-export type Snap = RepoSnapshot & { commits?: number | null };
+export type Snap = RepoSnapshot & { commits?: number | null; commitSha?: string };
+
+const norm = (t: string) => t.toLowerCase().replace(/[-_.]+/g, " ").replace(/\s+/g, " ");
+/** Does the claim explicitly point at this repository (its name or URL)? Only then can it be contradicted by it. */
+export function claimNamesRepo(claim: string, snap: Pick<Snap, "owner" | "repo">): boolean {
+  if (claim.toLowerCase().includes(`github.com/${snap.owner}/${snap.repo}`.toLowerCase())) return true;
+  const name = norm(snap.repo).trim();
+  return name.length >= 3 && ` ${norm(claim)} `.includes(` ${name} `);
+}
 
 const repoUrlOf = (s: Snap) => `https://github.com/${s.owner}/${s.repo}`;
 
@@ -137,8 +145,10 @@ export function verifyClaim(claim: string, snaps: Snap[]): ClaimAudit {
   const metricOnly = METRIC.test(claim) && !CONCEPTS.some((c) => c.trigger.test(claim));
   if (metricOnly) return unable("Quantitative outcome. Static code analysis cannot confirm it; ask for supporting data.");
 
-  // Contradiction: a stack named in the claim conflicts with what the manifest shows.
+  // Contradiction only when the claim names THIS repository and its manifest shows a different stack (F3).
+  // Otherwise the claim may be about another project: the mismatch becomes a limitation, not a verdict.
   const FRAMEWORKS = ["React", "Vue", "Angular", "Django", "Flask", "Express"];
+  const stackNotes = new Map<Snap, string>();
   for (const snap of snaps) {
     for (const st of STACKS) {
       if (!st.claim.test(claim)) continue;
@@ -148,42 +158,49 @@ export function verifyClaim(claim: string, snaps: Snap[]): ClaimAudit {
       const rival = STACKS.find((o) => o.name !== st.name && FRAMEWORKS.includes(o.name) && FRAMEWORKS.includes(st.name) && o.deps.some((d) => snap.deps.includes(d)));
       if (!rival && st.name !== "TypeScript") continue;
       const detail = st.name === "TypeScript" ? "No TypeScript files or dependency found; the codebase appears to be plain JavaScript." : `The dependency manifest shows ${rival!.name}, not ${st.name}.`;
-      const manifest = snap.tree.find((p) => /(^|\/)(package\.json|requirements\.txt)$/.test(p));
-      return { claim, status: "Contradicted", evidence: detail, files: manifest ? [manifest] : [], excerpts: [], limitations: limitation(snap, "Based on the dependency manifest only."), repoUrl: repoUrlOf(snap) };
+      if (claimNamesRepo(claim, snap)) {
+        const manifest = snap.tree.find((p) => /(^|\/)(package\.json|requirements\.txt)$/.test(p));
+        return { claim, status: "Contradicted", evidence: `${detail} The claim names this repository.`, files: manifest ? [manifest] : [], excerpts: [], limitations: limitation(snap, "Based on the dependency manifest only."), repoUrl: repoUrlOf(snap), commitSha: snap.commitSha };
+      }
+      stackNotes.set(snap, `${detail} The claim does not name this repository and may refer to another project, so this is not treated as a contradiction.`);
     }
   }
 
   const relevant = CONCEPTS.filter((c) => c.trigger.test(claim));
   if (relevant.length === 0) return unable("No technical feature in this statement maps to something checkable in code.");
 
-  let best: ClaimAudit & { score: number } | null = null;
+  // Decompose composite claims (F7): each technical feature gets its own finding and citations.
+  type Part = NonNullable<ClaimAudit["parts"]>[number];
+  let best: (ClaimAudit & { rank: number }) | null = null;
   for (const snap of snaps) {
-    let score = 0;
-    let impl = false;
-    const files: string[] = [];
-    const excerpts: Excerpt[] = [];
-    const notes: string[] = [];
-    for (const c of relevant) {
+    const parts: Part[] = relevant.map((c) => {
       const g = gather(c, snap);
-      score += ((g.dep ? 1 : 0) + (g.code ? 1 : 0) + (g.path ? 1 : 0)) / relevant.length;
-      impl = impl || g.impl;
-      files.push(...g.files);
-      excerpts.push(...g.excerpts);
-      if (g.notes.length) notes.push(`${c.name}: ${g.notes.join("; ")}`);
-    }
-    // A dependency or file name alone never proves the feature was implemented.
-    let status: ClaimStatus = score >= 1.5 && impl ? "Supported" : score >= 0.5 ? "Partially Supported" : "Not Found";
-    let evidence = status === "Not Found" ? `No dependency, implementation or file pattern for ${relevant.map((c) => c.name).join(", ")} found in ${snap.owner}/${snap.repo}.` : notes.join(" | ");
-    if (status === "Partially Supported" && !impl) evidence += " | Dependency or file presence only; no implementation code was found in the sampled files.";
-    const validFiles = validateCitations(files, snap.tree);
-    const validEx = excerpts.filter((e) => validateExcerpt(e, snap)).slice(0, 3);
-    // Mandatory downgrade: a verdict of Supported must rest on at least one validated citation.
-    if (status === "Supported" && validFiles.length === 0) { status = "Unable to Verify"; evidence = "Citations could not be validated against the repository snapshot."; }
-    const audit = { claim, status, evidence, files: validFiles, excerpts: validEx, limitations: limitation(snap, status === "Not Found" ? "The feature may exist in files that were not sampled." : undefined), repoUrl: repoUrlOf(snap), score };
-    if (!best || score > best.score) best = audit;
+      const score = (g.dep ? 1 : 0) + (g.code ? 1 : 0) + (g.path ? 1 : 0);
+      // A dependency or file name alone never proves the feature was implemented.
+      let status: ClaimStatus = score >= 1.5 && g.impl ? "Supported" : score >= 0.5 ? "Partially Supported" : "Not Found";
+      let evidence = status === "Not Found" ? `No dependency, implementation or file pattern for ${c.name} found in ${snap.owner}/${snap.repo}.` : g.notes.join("; ");
+      if (status === "Partially Supported" && !g.impl) evidence += "; dependency or file presence only, no implementation code in the sampled files";
+      const files = validateCitations(g.files, snap.tree);
+      const excerpts = g.excerpts.filter((e) => validateExcerpt(e, snap)).slice(0, 2);
+      // Mandatory downgrade: Supported or Partially Supported must rest on at least one validated citation.
+      if ((status === "Supported" || status === "Partially Supported") && files.length === 0) { status = "Unable to Verify"; evidence = "Citations could not be validated against the repository snapshot."; }
+      return { concept: c.name, status, evidence, files, excerpts };
+    });
+    const sup = parts.filter((p) => p.status === "Supported").length;
+    const some = parts.filter((p) => p.status === "Supported" || p.status === "Partially Supported").length;
+    const status: ClaimStatus = parts.length === 1 ? parts[0].status : sup === parts.length ? "Supported" : some > 0 ? "Partially Supported" : parts.every((p) => p.status === "Unable to Verify") ? "Unable to Verify" : "Not Found";
+    const files = [...new Set(parts.flatMap((p) => p.files))].slice(0, 6);
+    const excerpts = parts.flatMap((p) => p.excerpts).slice(0, 3);
+    const evidence = parts.length === 1 ? parts[0].evidence : parts.map((p) => `${p.concept}: ${p.status}`).join(" | ");
+    const extra = [status === "Not Found" ? "The feature may exist in files that were not sampled." : "", stackNotes.get(snap) ?? ""].filter(Boolean).join(" ");
+    const audit: ClaimAudit & { rank: number } = {
+      claim, status, evidence, files, excerpts, limitations: limitation(snap, extra || undefined), repoUrl: repoUrlOf(snap), commitSha: snap.commitSha,
+      parts: parts.length > 1 ? parts : undefined, rank: RANK[status] * 10 + sup,
+    };
+    if (!best || audit.rank > best.rank) best = audit;
   }
-  const { score: _s, ...out } = best!;
-  void _s;
+  const { rank: _r, ...out } = best!;
+  void _r;
   return out;
 }
 

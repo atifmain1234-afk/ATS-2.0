@@ -62,6 +62,8 @@ beforeAll(async () => {
   orgB = (await as(U.ownerB).rpc("create_organization", { p_name: "Other Co", p_template: "campus" })).data;
   for (const [u, r] of [[U.recruiter, "recruiter"], [U.reviewer, "reviewer"], [U.viewer, "viewer"]] as const)
     await db.query("insert into public.organization_members (organization_id, user_id, role, email) values ($1, $2, $3, $4)", [org, u.id, r, `${r}@example.com`]);
+  // The server's signing key is the one generated inside the database by the migration.
+  process.env.EVALUATION_SIGNING_KEY = (await db.query<{ value: string }>("select value from private.app_secrets where name = 'evaluation_signing_key'")).rows[0].value;
 }, 60_000);
 
 describe("Milestone 2 workflow", () => {
@@ -80,7 +82,7 @@ describe("Milestone 2 workflow", () => {
   it("5-6. bulk upload: each file is validated, stored privately, extracted, deduplicated and given a status", async () => {
     for (const k of Object.keys(PDF) as (keyof typeof PDF)[]) await upload(U.recruiter, k);
     const out: Record<string, Awaited<ReturnType<typeof processDocument>>> = {};
-    for (const k of Object.keys(PDF)) out[k] = await processDocument(as(U.recruiter), org, docs[k].id);
+    for (const k of Object.keys(PDF)) out[k] = await processDocument(as(U.recruiter), U.recruiter.id, org, docs[k].id);
     expect(out.asha.status).toBe("parsed");
     expect(out.ravi.status).toBe("needs_review"); // page 2 has no text
     expect(out.scanned.status).toBe("needs_review"); // nothing readable: flagged, not failed, not penalised
@@ -103,11 +105,11 @@ describe("Milestone 2 workflow", () => {
 
   it("an upload that never arrived reopens its path; a file that differs from the registered one is refused", async () => {
     const r = await registerDocuments(as(U.recruiter), org, vac, [{ name: "late.pdf", size: 10, sha256: sha(new Uint8Array([1])) }]);
-    expect((await processDocument(as(U.recruiter), org, r[0].docId!)).status).toBe("awaiting_upload");
+    expect((await processDocument(as(U.recruiter), U.recruiter.id, org, r[0].docId!)).status).toBe("awaiting_upload");
     const fake = makePdf([column(["Somebody Else", "else@example.com"])]);
     const up = await as(U.recruiter).storage.from("resumes").upload(r[0].path!, fake, { contentType: "application/pdf" });
     expect(up.error).toBeNull(); // path is open again
-    const out = await processDocument(as(U.recruiter), org, r[0].docId!);
+    const out = await processDocument(as(U.recruiter), U.recruiter.id, org, r[0].docId!);
     expect(out.status).toBe("failed");
     expect(out.message).toMatch(/does not match/);
   });
@@ -116,7 +118,7 @@ describe("Milestone 2 workflow", () => {
     const bytes = makePdf([column(["Meera Iyer", "meera@example.com", "Skills: React, SQL, Testing", "M.Tech Data Science"])]);
     const [r] = await registerDocuments(as(U.recruiter), org, vac, [{ name: "meera.pdf", size: bytes.length, sha256: sha(bytes) }]);
     await as(U.recruiter).storage.from("resumes").upload(r.path!, bytes, { contentType: "application/pdf" });
-    const [a, b] = await Promise.all([processDocument(as(U.recruiter), org, r.docId!), processDocument(as(U.recruiter), org, r.docId!)]);
+    const [a, b] = await Promise.all([processDocument(as(U.recruiter), U.recruiter.id, org, r.docId!), processDocument(as(U.recruiter), U.recruiter.id, org, r.docId!)]);
     expect([a.status, b.status].sort()).toEqual(["parsed", "processing"].sort());
     expect((await db.query<{ n: number }>("select count(*)::int n from public.applications where document_id = $1", [r.docId])).rows[0].n).toBe(1);
   });
@@ -127,7 +129,7 @@ describe("Milestone 2 workflow", () => {
     const crit = Object.fromEntries(e.criteria.map((c) => [c.id, c]));
     expect(crit.technical_skills.status).toBe("scored");
     expect(crit.technical_skills.evidence.some((x) => x.page === 2)).toBe(true);
-    expect(crit.project_evidence).toMatchObject({ status: "pending", pending: "integration", points: null });
+    expect(crit.project_evidence).toMatchObject({ status: "pending", pending: "verification", points: null }); // repo listed, not verified yet
     expect(crit.practical).toMatchObject({ status: "pending", pending: "human" });
     expect(e.coverage).toBe(50); // skills 25 + experience 15 + education 10
     expect(e.normalised).toBeGreaterThan(50);
@@ -148,12 +150,12 @@ describe("Milestone 2 workflow", () => {
     const app = await appOf(docs.asha.id);
     const ins = await as(U.reviewer).from("criterion_assessments").insert({ organization_id: org, vacancy_id: vac, application_id: app, rubric_version_id: rv1, criterion_id: "practical", points: 12, note: "Completed the take-home task with tests" });
     expect(ins.error).toBeNull();
-    await expect(evaluateApplication(as(U.reviewer), app)).rejects.toThrow(/row-level security|permission/); // reviewers cannot write evaluations
-    expect(await evaluateApplication(as(U.recruiter), app)).toMatchObject({ created: true });
+    await expect(evaluateApplication(as(U.reviewer), U.reviewer.id, app)).rejects.toThrow(/row-level security|permission/); // reviewers cannot write evaluations
+    expect(await evaluateApplication(as(U.recruiter), U.recruiter.id, app)).toMatchObject({ created: true });
     const e = await latestEval(app);
     expect(e.criteria.find((c) => c.id === "practical")).toMatchObject({ status: "scored", points: 12 });
     expect(e.coverage).toBe(65);
-    expect(await evaluateApplication(as(U.recruiter), app)).toMatchObject({ created: false });
+    expect(await evaluateApplication(as(U.recruiter), U.recruiter.id, app)).toMatchObject({ created: false });
     expect((await db.query<{ n: number }>("select count(*)::int n from public.evaluations where application_id = $1", [app])).rows[0].n).toBe(2);
   });
 
@@ -179,7 +181,7 @@ describe("Milestone 2 workflow", () => {
     const before = await loadRanking(as(U.recruiter), vac, rv2);
     expect(before.every((r) => r.current === null && r.olderVersionOnly)).toBe(true);
     const apps = (await db.query<{ id: string }>("select id from public.applications where vacancy_id = $1", [vac])).rows;
-    for (const a of apps) await evaluateApplication(as(U.recruiter), a.id);
+    for (const a of apps) await evaluateApplication(as(U.recruiter), U.recruiter.id, a.id);
     const after = await loadRanking(as(U.recruiter), vac, rv2);
     expect(after.filter((r) => r.current).length).toBe(apps.length);
     expect((await latestEval(await appOf(docs.asha.id))).rubricVersion).toBe(2);
@@ -206,7 +208,7 @@ describe("Milestone 2 workflow", () => {
     expect(await loadRanking(other, vac, rv1)).toEqual([]);
     expect((await other.storage.from("resumes").download(docs.asha.path)).error).not.toBeNull();
     expect((await other.storage.from("resumes").createSignedUrl(docs.asha.path, 60)).error).not.toBeNull();
-    expect(await processDocument(other, org, docs.asha.id)).toMatchObject({ status: "failed", message: "Document not found." });
+    expect(await processDocument(other, U.ownerB.id, org, docs.asha.id)).toMatchObject({ status: "failed", message: "Document not found." });
     await expect(registerDocuments(other, org, vac, [{ name: "x.pdf", size: 10, sha256: "a".repeat(64) }])).rejects.toBeTruthy();
     expect((await other.from("candidates").select("id").eq("organization_id", org)).data).toEqual([]);
     expect(orgB).not.toBe(org);

@@ -5,6 +5,7 @@ import { loadVacancy } from "@/lib/recruitment/queries";
 import { STATUS_LABEL } from "@/lib/recruitment/labels";
 import type { StoredEvaluation } from "@/lib/recruitment/service";
 import { LevelBadge } from "@/components/ui";
+import { COVERAGE_SPREAD_WARNING, MIN_RANK_COVERAGE, coverageSpread, isRankable, likeForLike } from "@/lib/engine/compare";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Compare · ATS 2.0" };
@@ -24,7 +25,7 @@ export default async function Compare({ params, searchParams }: { params: Promis
   if (apps.error) throw new Error(`Could not load candidates: ${apps.error.message}`);
   const [cands, evals] = await Promise.all([
     supabase.from("candidates").select("id, full_name").in("id", (apps.data ?? []).map((a) => a.candidate_id)),
-    vac.rubric ? supabase.from("evaluations").select("application_id, created_at, result").eq("vacancy_id", vacancyId).eq("rubric_version_id", vac.rubric.id).in("application_id", ids).order("created_at", { ascending: false }) : Promise.resolve({ data: [], error: null }),
+    vac.rubric ? supabase.from("evaluations").select("application_id, created_at, result").eq("vacancy_id", vacancyId).eq("rubric_version_id", vac.rubric.id).eq("signed", true).in("application_id", ids).order("created_at", { ascending: false }) : Promise.resolve({ data: [], error: null }),
   ]);
   if (cands.error || evals.error) throw new Error(`Could not load comparison: ${(cands.error ?? evals.error)!.message}`);
   const name = new Map((cands.data ?? []).map((c) => [c.id, c.full_name as string]));
@@ -33,15 +34,18 @@ export default async function Compare({ params, searchParams }: { params: Promis
 
   // Only evaluations on the same (current) rubric version are comparable.
   const cols = (apps.data ?? []).map((a) => ({ id: a.id, name: name.get(a.candidate_id) ?? "Unknown", status: a.status, ev: latest.get(a.id) ?? null }));
-  const comparable = cols.filter((c) => c.ev && c.ev.normalised !== null);
-  const excluded = cols.filter((c) => !c.ev || c.ev.normalised === null);
+  const comparable = cols.filter((c) => isRankable(c.ev));
+  const excluded = cols.filter((c) => !isRankable(c.ev));
+  const like = likeForLike(comparable.map((c) => c.ev!.criteria));
+  const spread = coverageSpread(comparable.map((c) => c.ev!.coverage));
   const criteria = vac.rubric?.rubric.items ?? [];
   const skills = [...(vac.rubric?.rubric.required ?? []).map((s) => ({ s, k: "required" })), ...(vac.rubric?.rubric.preferred ?? []).map((s) => ({ s, k: "preferred" }))];
 
   return (
     <div className="space-y-5">
       <p className="text-sm text-neutral-400">Comparing on rubric version {vac.rubric?.version}. Comparison informs a human decision; it does not make one. <Link className="underline" href={base}>Back to candidates</Link></p>
-      {excluded.length > 0 && <p className="rounded-lg border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">Not comparable on the current rubric: {excluded.map((c) => c.name).join(", ")}. Evaluate them on version {vac.rubric?.version} first.</p>}
+      {excluded.length > 0 && <p className="rounded-lg border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">Not comparable: {excluded.map((c) => c.name).join(", ")}. Comparison needs an evaluation on version {vac.rubric?.version} covering at least {MIN_RANK_COVERAGE}% of the rubric.</p>}
+      {comparable.length >= 2 && spread > COVERAGE_SPREAD_WARNING && <p className="rounded-lg border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">Coverage differs by {spread} points between these candidates, so their headline scores rest on different evidence. Use the like-for-like row and the criterion rows.</p>}
       {comparable.length >= 2 && (
         <div className="panel overflow-x-auto p-4">
           <table className="w-full min-w-[640px] text-sm">
@@ -51,6 +55,7 @@ export default async function Compare({ params, searchParams }: { params: Promis
               <tr><td className="py-2 text-neutral-400">Score</td>{comparable.map((c) => <td key={c.id} className="py-2 font-mono text-xl text-white">{c.ev!.normalised}</td>)}</tr>
               <tr><td className="py-2 text-neutral-400">Points (awarded / assessable)</td>{comparable.map((c) => <td key={c.id} className="py-2 font-mono text-neutral-300">{c.ev!.awarded}/{c.ev!.assessable}</td>)}</tr>
               <tr><td className="py-2 text-neutral-400">Coverage</td>{comparable.map((c) => <td key={c.id} className="py-2 font-mono text-neutral-300">{c.ev!.coverage}%</td>)}</tr>
+              <tr><td className="py-2 text-neutral-400">Like-for-like score<span className="block text-xs text-neutral-500">{like.assessable ? `on the ${like.assessable} points assessed for everyone` : "no criterion was assessed for everyone"}</span></td>{comparable.map((c, i) => <td key={c.id} className="py-2 font-mono text-neutral-200">{like.scores[i] ?? "—"}</td>)}</tr>
               <tr><td className="py-2 text-neutral-400">Readiness</td>{comparable.map((c) => <td key={c.id} className="py-2"><LevelBadge l={c.ev!.potential} /></td>)}</tr>
               <tr><td className="py-2 text-neutral-400">Status</td>{comparable.map((c) => <td key={c.id} className="py-2 text-neutral-300">{STATUS_LABEL[c.status] ?? c.status}</td>)}</tr>
               {criteria.map((it) => (

@@ -9,6 +9,7 @@ import { KNOWN_SKILLS, parseRubricInput } from "@/lib/recruitment/rubric-input";
 import { can } from "@/lib/auth/permissions";
 import { applyCorrection, evaluateApplication, MAX_RESUME_BYTES, processDocument, registerDocuments, type ProcessOutcome, type Registered } from "@/lib/recruitment/service";
 import { DECISION_KINDS } from "@/lib/recruitment/labels";
+import { parseRepoUrl } from "@/lib/github";
 import type { PresetId } from "@/lib/types";
 
 const Id = z.string().regex(UUID_RE);
@@ -107,8 +108,8 @@ export async function registerUploads(orgId: string, vacancyId: string, files: u
 export async function processUpload(orgId: string, docId: string): Promise<ProcessOutcome> {
   if (!Id.safeParse(docId).success) return { status: "failed", message: "Unknown document." };
   try {
-    const { supabase } = await authorize(orgId, "candidates.upload");
-    return await processDocument(supabase, orgId, docId);
+    const { supabase, user } = await authorize(orgId, "candidates.upload");
+    return await processDocument(supabase, user.id, orgId, docId);
   } catch (e) {
     return { status: "failed", message: toUserError(e, "processUpload") };
   }
@@ -126,11 +127,11 @@ export async function evaluateVacancy(orgId: string, vacancyId: string, _: Actio
   if (!Id.safeParse(vacancyId).success) return { error: "Unknown vacancy." };
   let created = 0, total = 0;
   try {
-    const { supabase } = await authorize(orgId, "evaluations.run");
+    const { supabase, user } = await authorize(orgId, "evaluations.run");
     const { data, error } = await supabase.from("applications").select("id").eq("vacancy_id", vacancyId).eq("organization_id", orgId).limit(500);
     if (error) throw error;
     for (const a of data ?? []) {
-      const r = await evaluateApplication(supabase, a.id);
+      const r = await evaluateApplication(supabase, user.id, a.id);
       total++;
       if ("created" in r && r.created) created++;
     }
@@ -154,9 +155,9 @@ export async function evaluateOne(orgId: string, applicationId: string, _: Actio
   let msg = "";
   let vacancyId = "";
   try {
-    const { supabase, app } = await applicationContext(orgId, applicationId, "evaluations.run");
+    const { supabase, app, user } = await applicationContext(orgId, applicationId, "evaluations.run");
     vacancyId = app.vacancy_id;
-    const r = await evaluateApplication(supabase, applicationId);
+    const r = await evaluateApplication(supabase, user.id, applicationId);
     msg = "skipped" in r ? "This vacancy has no rubric yet." : r.created ? "Evaluated on the current rubric." : "Nothing changed since the last evaluation.";
   } catch (e) {
     return { error: toUserError(e, "evaluateOne") };
@@ -173,21 +174,24 @@ const Correction = z.object({
   skills: z.string().max(1000),
   education: Lines(8),
   experience: Lines(10),
+  repos: Lines(5),
 });
 
 /** Manual correction of extracted information. Corrections are labelled "manual" wherever they are used. */
 export async function correctCandidate(orgId: string, applicationId: string, _: ActionResult, form: FormData): Promise<ActionResult> {
   if (!Id.safeParse(applicationId).success) return { error: "Unknown candidate." };
-  const p = Correction.safeParse(Object.fromEntries(["full_name", "email", "phone", "skills", "education", "experience"].map((k) => [k, String(form.get(k) ?? "")])));
+  const p = Correction.safeParse(Object.fromEntries(["full_name", "email", "phone", "skills", "education", "experience", "repos"].map((k) => [k, String(form.get(k) ?? "")])));
   if (!p.success) return { error: p.error.issues[0].message };
   const skills = [...new Set(p.data.skills.split(",").map((s) => s.trim()).filter(Boolean))];
   const unknown = skills.filter((s) => !KNOWN_SKILLS.has(s));
   if (unknown.length) return { error: `Unknown skill name(s): ${unknown.join(", ")}. Use the names from the list.` };
+  const repos = p.data.repos.map((u) => parseRepoUrl(u.startsWith("http") ? u : `https://${u}`));
+  if (repos.some((r) => !r)) return { error: "Repositories must be public GitHub links like https://github.com/owner/repo." };
   let vacancyId = "";
   try {
     const { supabase, user, app } = await applicationContext(orgId, applicationId, "candidates.upload");
     vacancyId = app.vacancy_id;
-    const r = await applyCorrection(supabase, user.id, app.candidate_id, { ...p.data, skills });
+    const r = await applyCorrection(supabase, user.id, app.candidate_id, { ...p.data, skills, repos: repos.map((x) => `https://github.com/${x!.owner}/${x!.repo}`) });
     if (r.error) return { error: r.error };
   } catch (e) {
     return { error: toUserError(e, "correctCandidate") };
@@ -205,7 +209,7 @@ export async function assessCriterion(orgId: string, applicationId: string, crit
   let vacancyId = "";
   let rescored = false;
   try {
-    const { supabase, app, role } = await applicationContext(orgId, applicationId, "assessments.write");
+    const { supabase, app, role, user } = await applicationContext(orgId, applicationId, "assessments.write");
     vacancyId = app.vacancy_id;
     const { data: v, error: ve } = await supabase.from("vacancies").select("current_rubric_version_id").eq("id", app.vacancy_id).single();
     if (ve) throw ve;
@@ -216,7 +220,7 @@ export async function assessCriterion(orgId: string, applicationId: string, crit
     });
     if (error) throw error;
     // Reviewers may score criteria but not write evaluations; their score is included at the next evaluation run.
-    if (can(role, "evaluations.run")) { await evaluateApplication(supabase, applicationId); rescored = true; }
+    if (can(role, "evaluations.run")) { await evaluateApplication(supabase, user.id, applicationId); rescored = true; }
   } catch (e) {
     return { error: toUserError(e, "assessCriterion") };
   }

@@ -5,6 +5,8 @@ import type { Rubric } from "@/lib/types";
 import { evaluate, ENGINE_VERSION, type EvaluationResult, type ScoringInput } from "@/lib/engine/evaluate";
 import { extractionLevel, type Diagnostic } from "@/lib/pdf/layout";
 import { parsePdfBytes, PdfError } from "@/lib/ingest/pdf";
+import { signPayload } from "./signing";
+import { forensicInput, latestVerifications } from "@/lib/forensics/service";
 import { extractCandidate, manualLines, readProfile, type CandidateProfile, type Sourced } from "@/lib/ingest/extract";
 
 type DB = Awaited<ReturnType<typeof createClient>>;
@@ -41,11 +43,12 @@ export async function loadRubricVersion(db: DB, id: string): Promise<{ id: strin
 /** Everything the engine needs for one application, read through RLS. */
 export async function scoringInput(db: DB, applicationId: string, rubricVersionId: string): Promise<ScoringInput> {
   const app = mustOne(await db.from("applications").select("id, candidate_id, document_id").eq("id", applicationId).single(), "application");
-  const [cand, doc, assess] = await Promise.all([
+  const [cand, doc, assess, reports] = await Promise.all([
     db.from("candidates").select("profile").eq("id", app.candidate_id).single(),
     app.document_id ? db.from("candidate_documents").select("status, page_texts").eq("id", app.document_id).single() : Promise.resolve({ data: null, error: null }),
     db.from("criterion_assessments").select("criterion_id, points, note, assessed_by, assessed_at")
       .eq("application_id", applicationId).eq("rubric_version_id", rubricVersionId).order("assessed_at", { ascending: false }),
+    latestVerifications(db, app.candidate_id),
   ]);
   const profile = readProfile(mustOne(cand, "candidate").profile);
   const d = must(doc, "document") as { status: string; page_texts: string[] | null } | null;
@@ -59,10 +62,8 @@ export async function scoringInput(db: DB, applicationId: string, rubricVersionI
     extraction: pages.length ? extractionLevel(pages) : "none",
     statedSkills: profile.skills,
     manualLines: manualLines(profile),
-    codeSkills: [],
-    claims: [],
+    ...forensicInput(reports, profile.repos),
     repos: profile.repos,
-    verification: "pending_integration", // GitHub forensics: Milestone 3
     assessments,
   };
 }
@@ -71,7 +72,7 @@ export async function scoringInput(db: DB, applicationId: string, rubricVersionI
  * Computes and stores an evaluation of one application against the vacancy's CURRENT rubric version.
  * Skips the insert when nothing changed since the latest evaluation (same inputs, rubric and engine).
  */
-export async function evaluateApplication(db: DB, applicationId: string): Promise<{ created: boolean; normalised: number | null } | { skipped: "no_rubric" }> {
+export async function evaluateApplication(db: DB, actorId: string, applicationId: string): Promise<{ created: boolean; normalised: number | null } | { skipped: "no_rubric" }> {
   const app = mustOne(await db.from("applications").select("id, organization_id, vacancy_id").eq("id", applicationId).single(), "application");
   const vac = mustOne(await db.from("vacancies").select("current_rubric_version_id").eq("id", app.vacancy_id).single(), "vacancy");
   const rvId = vac.current_rubric_version_id as string | null;
@@ -79,16 +80,16 @@ export async function evaluateApplication(db: DB, applicationId: string): Promis
   const rv = await loadRubricVersion(db, rvId);
   const input = await scoringInput(db, applicationId, rvId);
   const inputsHash = sha256(JSON.stringify({ e: ENGINE_VERSION, rv: rvId, input }));
-  const latest = must(await db.from("evaluations").select("result->>inputsHash").eq("application_id", applicationId).eq("rubric_version_id", rvId)
-    .order("created_at", { ascending: false }).limit(1), "latest evaluation") as unknown as { inputsHash: string }[];
+  const latest = must(await db.from("evaluations").select("inputs_hash, signed").eq("application_id", applicationId).eq("rubric_version_id", rvId)
+    .order("created_at", { ascending: false }).limit(1), "latest evaluation") as unknown as { inputs_hash: string | null; signed: boolean }[];
   const result = evaluate(rv.rubric, input);
-  if (latest[0]?.inputsHash === inputsHash) return { created: false, normalised: result.normalised };
+  if (latest[0]?.signed && latest[0].inputs_hash === inputsHash) return { created: false, normalised: result.normalised };
   const stored: StoredEvaluation = { ...result, inputsHash, rubricVersion: rv.version };
-  must(await db.from("evaluations").insert({
-    organization_id: app.organization_id, vacancy_id: app.vacancy_id, application_id: applicationId, rubric_version_id: rvId,
-    engine_version: ENGINE_VERSION, result: stored, awarded: result.awarded, assessable: result.assessable,
-    normalised: result.normalised, coverage: result.coverage,
-  }), "save evaluation");
+  // Written only through the signed database function; the database re-validates the result.
+  const signed = signPayload("evaluation", actorId, {
+    application_id: applicationId, rubric_version_id: rvId, engine_version: ENGINE_VERSION, inputs_hash: inputsHash, result: stored,
+  });
+  must(await db.rpc("record_evaluation", signed), "save evaluation");
   return { created: true, normalised: result.normalised };
 }
 
@@ -126,7 +127,7 @@ export function mergeProfile(old: CandidateProfile, fresh: CandidateProfile): Ca
  * create the candidate (deduplicated within the organization), file the application and evaluate it.
  * Extraction problems never become low scores: the document is marked for review instead.
  */
-export async function processDocument(db: DB, orgId: string, docId: string): Promise<ProcessOutcome> {
+export async function processDocument(db: DB, actorId: string, orgId: string, docId: string): Promise<ProcessOutcome> {
   const doc = must(await db.from("candidate_documents").select("id, organization_id, vacancy_id, storage_path, file_name, size_bytes, sha256, status, updated_at")
     .eq("id", docId).eq("organization_id", orgId).maybeSingle(), "document");
   if (!doc) return { status: "failed", message: "Document not found." };
@@ -216,8 +217,16 @@ export async function processDocument(db: DB, orgId: string, docId: string): Pro
       status, candidate_id: candidateId, pages: parsed.totalPages, page_texts: pages, diagnostics: notes.slice(0, 40), processed_at: new Date().toISOString(),
     }).eq("id", docId), "save extraction");
 
-    await evaluateApplication(db, applicationId);
-    return { status, applicationId, message: `${matched ? "Matched existing candidate" : "New candidate"}${needsReview ? "; needs review" : ""}.` };
+    let evalNote = "";
+    try {
+      await evaluateApplication(db, actorId, applicationId);
+    } catch (e) {
+      // Extraction succeeded; the evaluation can be re-run later. Recorded, not swallowed.
+      evalNote = ` Not evaluated yet: ${(e as Error).message}`;
+      console.error("[processDocument:evaluate]", (e as Error).message);
+      must(await db.from("candidate_documents").update({ diagnostics: [...notes.slice(0, 39), { code: "note", message: `Not evaluated yet: ${(e as Error).message}`.slice(0, 300) }] }).eq("id", docId), "note evaluation");
+    }
+    return { status, applicationId, message: `${matched ? "Matched existing candidate" : "New candidate"}${needsReview ? "; needs review" : ""}.${evalNote}` };
   } catch (e) {
     console.error("[processDocument]", (e as Error).message);
     return fail("Processing failed unexpectedly. Retry, or upload the file again.");
@@ -249,7 +258,7 @@ export async function registerDocuments(db: DB, orgId: string, vacancyId: string
   return items;
 }
 
-export interface Correction { full_name: string; email: string; phone: string; skills: string[]; education: string[]; experience: string[] }
+export interface Correction { full_name: string; email: string; phone: string; skills: string[]; education: string[]; experience: string[]; repos?: string[] }
 
 /** Applies a recruiter's corrections (stored as manual entries) and re-evaluates the candidate's applications. */
 export async function applyCorrection(db: DB, userId: string, candidateId: string, p: Correction): Promise<{ error?: string }> {
@@ -264,6 +273,7 @@ export async function applyCorrection(db: DB, userId: string, candidateId: strin
     skills: p.skills.map((s) => old.skills.find((x) => x.name === s) ?? { name: s, source: "manual" as const }),
     education: keep(old.education, p.education),
     experience: keep(old.experience, p.experience),
+    repos: p.repos ?? old.repos,
   };
   const { data: updated, error } = await db.from("candidates").update({
     full_name: p.full_name, email: p.email || null, phone: p.phone || null, profile,
@@ -273,6 +283,6 @@ export async function applyCorrection(db: DB, userId: string, candidateId: strin
   if (error) throw error;
   if (!updated?.length) return { error: "You don't have permission to do that." }; // RLS filtered the row out
   const apps = must(await db.from("applications").select("id").eq("candidate_id", candidateId), "applications") ?? [];
-  for (const a of apps) await evaluateApplication(db, a.id);
+  for (const a of apps) await evaluateApplication(db, userId, a.id);
   return {};
 }

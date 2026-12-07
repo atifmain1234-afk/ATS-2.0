@@ -15,7 +15,7 @@ const run = async (file: string) => {
 };
 
 describe("hosted check scripts", () => {
-  for (const f of ["hosted_isolation_check.sql", "hosted_recruitment_check.sql"]) {
+  for (const f of ["hosted_isolation_check.sql", "hosted_recruitment_check.sql", "hosted_m3_check.sql"]) {
     it(`${f} reports no failures`, async () => {
       const out = await run(f);
       expect(out).toMatch(/RESULTS \(rolled back, nothing persisted\): \d+ checks, 0 failed/);

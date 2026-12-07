@@ -7,6 +7,7 @@ import { authorize, currentUser, UUID_RE } from "@/lib/auth/session";
 import { ROLE_LABEL, SOLE_OWNER_MESSAGE, canRemove, invitableRoles, isRole, roleChangeDenial, type Role } from "@/lib/auth/permissions";
 import { isWellFormedToken, newInviteToken } from "@/lib/auth/invite-token";
 import { toUserError, type ActionResult } from "@/lib/auth/action-result";
+import { removeFiles } from "@/lib/recruitment/deletion";
 
 const OrgName = z.string().trim().min(2, "Use at least 2 characters.").max(80, "Use at most 80 characters.");
 const Template = z.enum(["corporate", "campus"]);
@@ -52,6 +53,10 @@ export async function deleteOrganization(orgId: string, _: ActionResult, form: F
     const { supabase } = await authorize(orgId, "org.delete");
     const { data: org } = await supabase.from("organizations").select("name").eq("id", orgId).single();
     if (!org || form.get("confirm") !== org.name) return { error: "Type the organization name exactly to confirm." };
+    // Private resume files are not covered by database cascades: remove them first.
+    const docs = await supabase.from("candidate_documents").select("storage_path, status").eq("organization_id", orgId);
+    if (docs.error) throw docs.error;
+    await removeFiles(supabase, (docs.data ?? []).filter((d) => d.status !== "awaiting_upload").map((d) => d.storage_path));
     const { data, error } = await supabase.from("organizations").delete().eq("id", orgId).select("id");
     if (error) throw error;
     if (!data?.length) return { error: "You don't have permission to do that." };

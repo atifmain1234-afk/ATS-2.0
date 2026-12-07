@@ -91,10 +91,28 @@ async function gh(b: Budget, path: string, raw = false): Promise<Response> {
 
 /** Reads a text body but never more than the per-file and remaining total budget. */
 async function readCapped(b: Budget, res: Response): Promise<string> {
-  const text = await res.text();
-  const cut = text.slice(0, Math.min(MAX_FILE_BYTES, b.bytesLeft));
-  b.addBytes(cut.length);
-  return cut;
+  // Stream and stop at the cap: an oversized body is never downloaded in full.
+  const limit = Math.min(MAX_FILE_BYTES, b.bytesLeft);
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let got = 0;
+  try {
+    while (got < limit) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const take = value.subarray(0, Math.max(0, limit - got));
+      chunks.push(take);
+      got += take.length;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  b.addBytes(got);
+  const buf = new Uint8Array(got);
+  let off = 0;
+  for (const c of chunks) { buf.set(c, off); off += c.length; }
+  return new TextDecoder("utf-8", { fatal: false }).decode(buf);
 }
 
 function rankSource(p: string): number {
@@ -110,6 +128,10 @@ export interface Snapshot extends RepoSnapshot {
   commits: number | null;
   defaultBranch: string;
   filesInspected: number;
+  /** Every file was read at this commit, so the report can be reproduced and cited. */
+  commitSha: string;
+  bytesRead: number;
+  requests: number;
 }
 
 /** Static inspection only: files are read as text through the GitHub API and never executed. */
@@ -127,10 +149,16 @@ export async function snapshotRepo(url: string): Promise<Snapshot> {
   const info = (await meta.json()) as { default_branch: string; description?: string | null; language?: string | null; size?: number };
   const branch = info.default_branch;
 
-  const [treeRes, readmeRes, commitsRes] = await Promise.all([
-    gh(b, `${base}/git/trees/${encodeURIComponent(branch)}?recursive=1`),
-    gh(b, `${base}/readme`, true),
-    gh(b, `${base}/commits?per_page=1`),
+  // Pin the snapshot: resolve the branch head once and read everything at that commit.
+  const commitsRes = await gh(b, `${base}/commits?per_page=1&sha=${encodeURIComponent(branch)}`);
+  if (commitsRes.status === 403 || commitsRes.status === 429) throw new RepoError("rate_limited", "GitHub rate limit reached. Try again later or configure GITHUB_TOKEN.");
+  if (!commitsRes.ok) throw new RepoError("failed", "Could not resolve the latest commit.");
+  const head = ((await commitsRes.json().catch(() => [])) as { sha?: string }[])[0]?.sha ?? "";
+  if (!/^[0-9a-f]{40}$/.test(head)) throw new RepoError("failed", "The repository has no commits to inspect.");
+  const ref = `ref=${head}`;
+  const [treeRes, readmeRes] = await Promise.all([
+    gh(b, `${base}/git/trees/${head}?recursive=1`),
+    gh(b, `${base}/readme?${ref}`, true),
   ]);
   if (!treeRes.ok) throw new RepoError("failed", "Could not read repository tree.");
   const treeJson = (await treeRes.json()) as { tree: { path: string; type: string; size?: number }[]; truncated?: boolean };
@@ -139,11 +167,11 @@ export async function snapshotRepo(url: string): Promise<Snapshot> {
   // A truncated recursive tree is incomplete. Fetch the most relevant directories individually instead.
   if (treeJson.truncated) {
     const seen = new Set(blobs.map((x) => x.path));
-    const roots = (await (await gh(b, `${base}/contents`)).json().catch(() => [])) as { name: string; path: string; type: string; size?: number }[];
+    const roots = (await (await gh(b, `${base}/contents?${ref}`)).json().catch(() => [])) as { name: string; path: string; type: string; size?: number }[];
     const dirs = Array.isArray(roots) ? roots.filter((r) => r.type === "dir" && TRUNCATION_DIRS.includes(r.name)).slice(0, 6) : [];
     if (Array.isArray(roots)) for (const r of roots) if (r.type === "file" && !seen.has(r.path)) { blobs.push({ path: r.path, type: "blob", size: r.size }); seen.add(r.path); }
     for (const d of dirs) {
-      const list = (await (await gh(b, `${base}/contents/${encodeURIComponent(d.path)}`)).json().catch(() => [])) as { path: string; type: string; size?: number }[];
+      const list = (await (await gh(b, `${base}/contents/${encodeURIComponent(d.path)}?${ref}`)).json().catch(() => [])) as { path: string; type: string; size?: number }[];
       if (Array.isArray(list)) for (const f of list) if (f.type === "file" && !seen.has(f.path) && !SKIP_DIRS.test(f.path)) { blobs.push({ path: f.path, type: "blob", size: f.size }); seen.add(f.path); }
     }
   }
@@ -168,7 +196,7 @@ export async function snapshotRepo(url: string): Promise<Snapshot> {
   for (const f of [...depPaths, ...srcPaths]) {
     if (b.bytesLeft <= 0) break;
     try {
-      const r = await gh(b, `${base}/contents/${f.path.split("/").map(encodeURIComponent).join("/")}`, true);
+      const r = await gh(b, `${base}/contents/${f.path.split("/").map(encodeURIComponent).join("/")}?${ref}`, true);
       if (!r.ok) continue;
       const text = await readCapped(b, r);
       if (depPaths.includes(f)) deps.push(...extractDeps(f.path, text));
@@ -181,6 +209,7 @@ export async function snapshotRepo(url: string): Promise<Snapshot> {
     owner, repo, tree, readme, deps: [...new Set(deps)], files, truncated: !!treeJson.truncated,
     description: info.description ?? undefined, language: info.language ?? null,
     commits, defaultBranch: branch, filesInspected: Object.keys(files).length,
+    commitSha: head, bytesRead: b.bytes, requests: b.requests,
   };
 }
 

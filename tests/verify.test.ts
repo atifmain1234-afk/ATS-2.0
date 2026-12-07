@@ -27,8 +27,23 @@ describe("claim verification", () => {
   it("marks absent features Not Found", () => {
     expect(verifyClaim("Implemented real-time chat with WebSockets", [snap()]).status).toBe("Not Found");
   });
-  it("flags a stack contradiction using the manifest", () => {
-    expect(verifyClaim("Designed a React frontend", [snap({ deps: ["vue", "express"] })]).status).toBe("Contradicted");
+  it("contradicts only when the claim names the inspected repository (F3)", () => {
+    const vue = snap({ repo: "shop-ui", deps: ["vue", "express"] });
+    const elsewhere = verifyClaim("Designed a React frontend", [vue]);
+    expect(elsewhere.status).not.toBe("Contradicted");
+    expect(elsewhere.limitations).toMatch(/not treated as a contradiction/);
+    expect(verifyClaim("Designed the React frontend of shop-ui", [vue]).status).toBe("Contradicted");
+    expect(verifyClaim("Built github.com/o/shop-ui in React", [vue]).status).toBe("Contradicted");
+  });
+  it("decomposes composite claims into per-feature findings with their own citations (F7)", () => {
+    const s = snap({ tree: ["package.json", "server.js", "tests/a.test.js", "auth/login.js"], deps: ["express", "jsonwebtoken"],
+      files: { "server.js": "const app = express();\napp.get('/x', (req,res)=>res.send('ok'))", "auth/login.js": "const t = jwt.sign(user, k)", "package.json": "{}" } });
+    const r = verifyClaim("Built a REST API with JWT authentication and real-time WebSocket updates", [s]);
+    expect(r.parts?.map((p) => p.concept).sort()).toEqual(["REST API", "authentication", "real-time"].sort());
+    expect(r.parts?.find((p) => p.concept === "real-time")?.status).toBe("Not Found");
+    expect(r.parts?.find((p) => p.concept === "authentication")?.files).toContain("auth/login.js");
+    expect(r.status).toBe("Partially Supported"); // not every part is supported
+    for (const p of r.parts ?? []) if (p.status === "Supported" || p.status === "Partially Supported") expect(p.files.length).toBeGreaterThan(0);
   });
   it("does not verify quantitative outcomes statically", () => {
     expect(verifyClaim("Improved revenue by 40%", [snap()]).status).toBe("Unable to Verify");

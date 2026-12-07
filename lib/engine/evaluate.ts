@@ -37,7 +37,7 @@ export interface CriterionResult {
   confidence: Confidence | null;
   /** What would be needed to assess this criterion, when it is not scored. */
   missing?: string;
-  pending?: "human" | "integration";
+  pending?: "human" | "integration" | "verification";
 }
 
 export type RequirementStatus = "evidenced_in_code" | "stated" | "manual" | "not_found" | "unreadable";
@@ -70,8 +70,8 @@ export interface ScoringInput {
   /** Verified claim findings from repository inspection. */
   claims: ClaimAudit[];
   repos: string[];
-  /** "pending_integration" until GitHub verification is connected (Milestone 3). */
-  verification: "available" | "pending_integration";
+  /** "available": stored forensic reports (or no repositories at all); "not_run": repositories listed but not verified yet. */
+  verification: "available" | "not_run" | "pending_integration";
   /** Latest reviewer score per human-assessed criterion id. */
   assessments?: Record<string, { points: number; note: string; by?: string | null; at?: string }>;
 }
@@ -157,7 +157,8 @@ export function evaluate(rubric: Rubric, input: ScoringInput): EvaluationResult 
   const flags: string[] = [];
   if (input.extraction === "none") flags.push("No readable text: resume-based criteria are not assessed. The candidate is not penalised.");
   if (input.extraction === "partial") flags.push("Some pages could not be read: resume-based evidence may be incomplete. Confidence is lowered, scores are not.");
-  if (input.verification === "pending_integration") flags.push("GitHub verification is pending integration (Milestone 3). Project evidence is excluded, not scored.");
+  if (input.verification === "pending_integration") flags.push("GitHub verification is pending integration. Project evidence is excluded, not scored.");
+  if (input.verification === "not_run") flags.push("Repository verification has not been run yet. Project evidence is excluded until it is, never scored as zero.");
 
   // ---- requirement → evidence mapping
   const requirements: RequirementMatch[] = [];
@@ -214,6 +215,12 @@ export function evaluate(rubric: Rubric, input: ScoringInput): EvaluationResult 
         break;
       }
       case "project_evidence": {
+        if (input.verification === "not_run") {
+          criteria.push({ ...base, status: "pending", points: null, pending: "verification", confidence: null,
+            explanation: "Repository verification has not been run yet. Excluded from the total until a recruiter runs it.",
+            evidence: input.repos.slice(0, 5).map((u) => ({ source: "resume" as const, text: `Repository link found: ${u}` })) });
+          break;
+        }
         if (input.verification === "pending_integration") {
           criteria.push({ ...base, status: "pending", points: null, pending: "integration", confidence: null,
             explanation: "Repository verification is pending integration (Milestone 3). Excluded from the total; not scored.",

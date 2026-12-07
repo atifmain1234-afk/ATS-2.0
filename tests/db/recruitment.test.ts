@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import { freshDb, addUser, as, denied } from "./harness";
+import { signedEval } from "./signing";
 import { presetRubric } from "@/lib/rubrics";
 import { ROLES, can, type Action, type Role } from "@/lib/auth/permissions";
 
@@ -31,11 +32,10 @@ async function registerDoc(who: { id: string }, org: string, vac: string, sha: s
   await as(db, who, "insert into public.candidate_documents (id, organization_id, vacancy_id, storage_path, file_name, size_bytes, sha256) values ($1, $2, $3, $4, 'cv.pdf', 1000, $5)", [id, org, vac, docPath(org, vac, id), sha]);
   return id;
 }
-async function evaluation(who: { id: string }, app: string, vac: string, rv: string, org = orgA, extra: Partial<{ awarded: number; assessable: number; normalised: number | null }> = {}) {
-  const e = { awarded: 40, assessable: 60, normalised: 66.67, ...extra };
-  return as(db, who, "insert into public.evaluations (organization_id, vacancy_id, application_id, rubric_version_id, engine_version, result, awarded, assessable, normalised, coverage) values ($1, $2, $3, $4, '2.0.0', '{}', $5, $6, $7, $6) returning id",
-    [org, vac, app, rv, e.awarded, e.assessable, e.normalised]);
-}
+/** Direct writes are revoked; computed results go through the signed function. */
+const evaluation = (who: { id: string }, app: string, opts: Parameters<typeof signedEval>[3] = {}) => signedEval(db, who, app, opts);
+const directInsert = (who: { id: string }, app: string, vac: string, rv: string, org = orgA) =>
+  as(db, who, "insert into public.evaluations (organization_id, vacancy_id, application_id, rubric_version_id, engine_version, result, awarded, assessable, normalised, coverage) values ($1, $2, $3, $4, 'forged', '{}', 60, 60, 100, 60)", [org, vac, app, rv]);
 
 beforeAll(async () => {
   db = await freshDb();
@@ -92,7 +92,7 @@ describe("tenant isolation for every recruitment table", () => {
   const TABLES = ["vacancies", "rubric_versions", "candidates", "candidate_documents", "applications", "evaluations", "criterion_assessments", "hiring_decisions"];
   it("members of Org A see none of Org B's rows, outsiders and anon see nothing", async () => {
     await registerDoc(U.ownerB, orgB, vacB, H("b"));
-    await evaluation(U.ownerB, appB, vacB, rvB, orgB);
+    await evaluation(U.ownerB, appB);
     for (const t of TABLES) {
       for (const u of [U.ownerA, U.recruiterA, U.viewerA]) expect(await rows(u, `select 1 from public.${t} where organization_id = $1`, [orgB]), `${t}`).toBe(0);
       expect(await rows(U.outsider, `select 1 from public.${t}`), t).toBe(0);
@@ -108,8 +108,8 @@ describe("tenant isolation for every recruitment table", () => {
   it("composite keys stop linking Org A rows to Org B parents, even for an owner of both sides' ids", async () => {
     // A's recruiter tries to file B's candidate under A's vacancy, and to evaluate against B's rubric.
     expect(await denied(as(db, U.recruiterA, "insert into public.applications (organization_id, vacancy_id, candidate_id) values ($1, $2, $3)", [orgA, vacA, candB]))).toMatch(/foreign key/);
-    expect(await denied(evaluation(U.recruiterA, appA, vacA, rvB))).toMatch(/foreign key/);
-    expect(await denied(evaluation(U.recruiterA, appA, vacB, rvB))).toMatch(/foreign key/);
+    expect(await denied(evaluation(U.recruiterA, appA, { rubricVersionId: rvB }))).toMatch(/does not belong to this vacancy/);
+    expect(await denied(evaluation(U.recruiterA, appB))).toMatch(/permission denied/);
   });
 });
 
@@ -168,17 +168,44 @@ describe("private resume storage", () => {
     expect(await denied(read("anon"))).toBeNull();
     expect(await read("anon")).toBe(0);
     expect((await as(db, U.recruiterA, "update storage.objects set name = name || 'x' where name = $1", [docPath(orgA, vacA, id)])).affectedRows).toBe(0);
-    expect((await as(db, U.ownerA, "delete from storage.objects where name = $1", [docPath(orgA, vacA, id)])).affectedRows).toBe(0);
+    // Deletion (Milestone 3): recruiters and other organizations cannot remove files; owners and admins can.
+    expect((await as(db, U.recruiterA, "delete from storage.objects where name = $1", [docPath(orgA, vacA, id)])).affectedRows).toBe(0);
+    expect((await as(db, U.ownerB, "delete from storage.objects where name = $1", [docPath(orgA, vacA, id)])).affectedRows).toBe(0);
+    expect((await as(db, U.adminA, "delete from storage.objects where name = $1", [docPath(orgA, vacA, id)])).affectedRows).toBe(1);
   });
 });
 
 describe("evaluations, human assessments and decisions", () => {
-  it("evaluations are append-only and internally consistent", async () => {
-    expect(await denied(evaluation(U.recruiterA, appA, vacA, rvA))).toBeNull();
-    expect(await denied(evaluation(U.recruiterA, appA, vacA, rvA, orgA, { awarded: 80, assessable: 60 }))).toMatch(/check constraint/);
-    expect(await denied(evaluation(U.recruiterA, appA, vacA, rvA, orgA, { awarded: 0, assessable: 0, normalised: 10 }))).toMatch(/check constraint/);
+  it("computed results cannot be written directly by any role, only through the signed function", async () => {
+    for (const u of [U.ownerA, U.adminA, U.recruiterA, U.reviewerA, U.viewerA]) expect(await denied(directInsert(u, appA, vacA, rvA)), u.id).toMatch(DENY);
+    expect(await denied(evaluation(U.recruiterA, appA))).toBeNull();
+    const row = await q<{ signed: boolean; created_by: string; nonce: string | null }>("select signed, created_by, nonce from public.evaluations where application_id = $1 order by created_at desc limit 1", [appA]);
+    expect(row.rows[0]).toMatchObject({ signed: true, created_by: U.recruiterA.id });
+    expect(row.rows[0].nonce).not.toBeNull();
     expect(await denied(as(db, U.ownerA, "update public.evaluations set awarded = 1 where application_id = $1", [appA]))).toMatch(DENY);
     expect(await denied(as(db, U.ownerA, "delete from public.evaluations where application_id = $1", [appA]))).toMatch(DENY);
+  });
+  it("forged, tampered, replayed, expired, misattributed or stale payloads are rejected", async () => {
+    expect(await denied(evaluation(U.recruiterA, appA, { key: "x".repeat(64) }))).toMatch(/signature is invalid/);
+    expect(await denied(evaluation(U.recruiterA, appA, { tamperPayload: (p) => p.replace('"engine_version":"test"', '"engine_version":"evil"') }))).toMatch(/signature is invalid/);
+    expect(await denied(evaluation(U.recruiterA, appA, { actor: U.ownerA.id }))).toMatch(/signed for another user/);
+    expect(await denied(evaluation(U.recruiterA, appA, { issuedAt: Date.now() - 11 * 60_000 }))).toMatch(/expired/);
+    const nonce = crypto.randomUUID();
+    expect(await denied(evaluation(U.recruiterA, appA, { nonce }))).toBeNull();
+    expect(await denied(evaluation(U.recruiterA, appA, { nonce }))).toMatch(/duplicate key/);
+    expect(await denied(evaluation(U.reviewerA, appA))).toMatch(/permission denied/);
+    expect(await denied(evaluation(U.recruiterA, appA, { rubricVersionId: rvA }))).toMatch(/current rubric version/); // vacA is on v2 now
+  });
+  it("even a validly signed result must match the rubric, the reviewer scores and its own totals", async () => {
+    type R = Record<string, unknown> & { criteria: Record<string, unknown>[] };
+    const bad = async (m: (r: R) => void) => denied(evaluation(U.recruiterA, appA, { mutate: (r) => m(r as R) }));
+    expect(await bad((r) => { r.awarded = 50; })).toMatch(/totals are inconsistent/);
+    expect(await bad((r) => { r.criteria[0] = { ...r.criteria[0], status: "scored", points: 999 }; r.awarded = 999; })).toMatch(/out of range/);
+    expect(await bad((r) => { r.criteria.pop(); })).toMatch(/does not match the rubric/);
+    expect(await bad((r) => { r.criteria[0] = { ...r.criteria[0], id: "other" }; })).toMatch(/does not match the rubric/);
+    expect(await bad((r) => { const c = r.criteria.find((x) => x.id === "practical")!; c.status = "scored"; c.points = 10; r.awarded = 10; r.assessable = 15; r.coverage = 15; r.normalised = 66.7; })).toMatch(/no reviewer score/);
+    expect(await bad((r) => { const c = r.criteria.find((x) => x.id === "project_evidence")!; c.status = "scored"; c.points = 20; r.awarded = 20; r.assessable = 25; r.coverage = 25; r.normalised = 80; })).toMatch(/not supported by stored evidence/);
+    expect(await bad((r) => { r.criteria[0] = { ...r.criteria[0], points: 3 }; })).toMatch(/carries points/);
   });
   it("human scores only for human-assessed criteria, within the maximum, attributed to the assessor", async () => {
     const ins = (who: { id: string }, crit: string, pts: number) => as(db, who, "insert into public.criterion_assessments (organization_id, vacancy_id, application_id, rubric_version_id, criterion_id, points, note) values ($1, $2, $3, $4, $5, $6, 'observed in task')", [orgA, vacA, appA, rvA, crit, pts]);
@@ -219,7 +246,7 @@ describe("app permission matrix matches the recruitment policies", () => {
     const tries: [Action, () => Promise<unknown>][] = [
       ["vacancies.manage", () => as(db, actor, "select public.create_vacancy($1, 'Parity role', '', $2::jsonb)", [orgA, RUBRIC], false)],
       ["candidates.upload", () => as(db, actor, "insert into public.candidates (organization_id, full_name) values ($1, 'Parity')", [orgA], false)],
-      ["evaluations.run", () => evaluation(actor, appA, vacA, rvA)],
+      ["evaluations.run", () => evaluation(actor, appA)],
       ["assessments.write", () => as(db, actor, "insert into public.criterion_assessments (organization_id, vacancy_id, application_id, rubric_version_id, criterion_id, points, note) values ($1, $2, $3, $4, 'practical', 1, 'parity check')", [orgA, vacA, appA, rvA], false)],
       ["decisions.write", () => as(db, actor, "insert into public.hiring_decisions (organization_id, application_id, decision, reason) values ($1, $2, 'on_hold', 'parity check')", [orgA, appA], false)],
     ];

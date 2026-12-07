@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { membershipRole, requireUser, UUID_RE } from "@/lib/auth/session";
-import { ROLE_HELP, ROLE_LABEL } from "@/lib/auth/permissions";
+import { ROLE_HELP, ROLE_LABEL, can } from "@/lib/auth/permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -35,8 +35,11 @@ export default async function OrgLayout({ children, params }: { children: React.
           </nav>
         )}
       </div>
-      <nav aria-label="Workspace" className="flex gap-2 border-b border-ink-700 pb-3 text-sm">
-        <Link href={`/orgs/${orgId}`} className="btn">Recruitment</Link>
+      <nav aria-label="Workspace" className="flex flex-wrap gap-2 border-b border-ink-700 pb-3 text-sm">
+        <Link href={`/orgs/${orgId}`} className="btn">{org.template === "campus" ? "Positions and drives" : "Vacancies"}</Link>
+        <Link href={`/orgs/${orgId}/candidates`} className="btn">Candidates</Link>
+        <Link href={`/orgs/${orgId}/insights`} className="btn">{org.template === "campus" ? "Placement readiness" : "Insights"}</Link>
+        {can(role, "audit.view") && <Link href={`/orgs/${orgId}/audit`} className="btn">Audit history</Link>}
         <Link href={`/orgs/${orgId}/team`} className="btn">Team and settings</Link>
       </nav>
       {children}
