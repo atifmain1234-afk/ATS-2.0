@@ -2,17 +2,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Logo } from "@/components/brand/Logo";
-import { LayoutDashboard, Briefcase, Users, FlaskConical, Upload, RotateCcw, Play, GitCompare, Download } from "lucide-react";
+import { LayoutDashboard, Briefcase, Users, FlaskConical, Upload, RotateCcw, Play, Download } from "lucide-react";
 import { DECISIONS, type Candidate, type Decision, type PresetId, type Rubric, type Scorecard, type Template, type Vacancy } from "@/lib/types";
 import { sampleWorkspace } from "@/lib/sample";
 import { PRESET_LABELS, jdTitle, parseJD, presetRubric, validateRubric } from "@/lib/rubrics";
-import { scoreCandidate } from "@/lib/scoring";
-import { byRank, isRankable } from "@/lib/engine/compare";
+import { evaluateCandidate, scoreCandidate } from "@/lib/scoring";
+import { byRank, isRankable, likeForLike } from "@/lib/engine/compare";
 import { analyzeRepoFor, buildCandidate } from "@/lib/resume";
 import { EMPTY_STATE, browserStore, type WorkspaceState } from "@/lib/store";
 import { Chip, LevelBadge } from "@/components/ui";
 import ScorecardDrawer from "@/components/ScorecardDrawer";
-import Compare from "@/components/Compare";
+import { PerformanceChart, type Bar } from "@/components/workspace/PerformanceChart";
 import LiveCheck from "@/components/LiveCheck";
 import Stepper from "@/components/Stepper";
 
@@ -35,10 +35,7 @@ export default function Home() {
   const [view, setView] = useState<View>("dashboard");
   const [loaded, setLoaded] = useState(false);
   const [open, setOpen] = useState<{ id: string; tab: "scorecard" | "forensic" } | null>(null);
-  const [cmp, setCmp] = useState<string[]>([]);
-  const [showCmp, setShowCmp] = useState(false);
   const [opened, setOpened] = useState(false);
-  const [compared, setCompared] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -67,8 +64,22 @@ export default function Home() {
   }, [ws.candidates, active, check]);
   const vacancyCandidates = useMemo(() => (active ? ws.candidates.filter((c) => c.vacancyId === active.id) : []), [ws.candidates, active]);
   const latest = (id: string) => ws.decisions.filter((d) => d.candidateId === id).slice(-1)[0];
+  // Automatic ranking and comparison, the same rules as organization workspaces (no manual selection).
+  const evals = useMemo(() => new Map(active ? rows.map((r) => [r.c.id, evaluateCandidate(r.c, active.rubric)] as const) : []), [rows, active]);
+  const ranked = rows.filter((r) => isRankable({ normalised: r.sc.normalised, coverage: r.sc.weightCoverage }));
+  const rankOf = new Map<string, number>();
+  ranked.forEach((r, i) => {
+    const prev = ranked[i - 1];
+    rankOf.set(r.c.id, prev && prev.sc.normalised === r.sc.normalised && prev.sc.weightCoverage === r.sc.weightCoverage ? rankOf.get(prev.c.id)! : i + 1);
+  });
+  const lfl = likeForLike(ranked.map((r) => evals.get(r.c.id)?.criteria ?? []));
+  const likeOk = lfl.criteria.length >= 2 && lfl.assessable >= 30;
+  const bars: Bar[] = ranked.map((r, i) => ({
+    id: r.c.id, name: r.c.name, href: "#", rank: rankOf.get(r.c.id)!, score: r.sc.normalised ?? 0, like: likeOk ? lfl.scores[i] : null,
+    coverage: r.sc.weightCoverage, awarded: r.sc.awarded, assessable: r.sc.assessable,
+    provisional: r.sc.breakdown.some((b) => b.status === "pending"), status: latest(r.c.id)?.decision ?? "Pending decision",
+  }));
   const openRow = open ? rows.find((r) => r.c.id === open.id) : undefined;
-  const cmpRows = cmp.map((id) => rows.find((r) => r.c.id === id)).filter(Boolean) as typeof rows;
 
   const patch = (p: Partial<WorkspaceState>) => setWs((s) => ({ ...s, ...p }));
   const updateVacancy = (id: string, fn: (v: Vacancy) => Vacancy) => setWs((s) => ({ ...s, vacancies: s.vacancies.map((v) => (v.id === id ? fn(v) : v)) }));
@@ -77,15 +88,15 @@ export default function Home() {
   function loadSample() {
     const s = sampleWorkspace();
     setWs({ template: ws.template, vacancies: s.vacancies, candidates: s.candidates, decisions: [], activeVacancyId: s.vacancies.find((v) => v.template === ws.template)?.id ?? null });
-    setCmp([]); setNotes(["Loaded 3 demo vacancies with 7 cached candidate records. All people and repositories are fictional."]); setOpened(false); setCompared(false);
+    setNotes(["Loaded 3 demo vacancies with 7 cached candidate records. All people and repositories are fictional."]); setOpened(false);
     setView("candidates");
   }
   function resetDemo() {
-    browserStore.clear(); setWs(EMPTY_STATE); setCmp([]); setNotes([]); setOpen(null); setOpened(false); setCompared(false); setView("dashboard");
+    browserStore.clear(); setWs(EMPTY_STATE); setNotes([]); setOpen(null); setOpened(false); setView("dashboard");
   }
   function switchTemplate(t: Template) {
     const first = ws.vacancies.find((v) => v.template === t);
-    patch({ template: t, activeVacancyId: first?.id ?? null }); setCmp([]);
+    patch({ template: t, activeVacancyId: first?.id ?? null });
   }
   function createVacancy(title: string, preset: PresetId, jd: string) {
     const base = presetRubric(preset);
@@ -120,7 +131,6 @@ export default function Home() {
     return undefined;
   }, [ws.candidates]);
 
-  const toggleCmp = (id: string) => setCmp((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p.slice(-1), id]));
   function exportDecisions() {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(ws.decisions, null, 2)], { type: "application/json" }));
@@ -135,7 +145,7 @@ export default function Home() {
     { label: "Verify claims", done: ws.candidates.some((c) => c.claims.some((x) => x.status !== "Unable to Verify")) },
     { label: "Evaluate evidence", done: rows.length > 0 },
     { label: "Scorecards", done: opened },
-    { label: "Compare", done: compared },
+    { label: "Compare", done: ranked.length > 1 },
     { label: "Human decision", done: ws.decisions.length > 0 },
   ];
   const stat = (n: number, l: string) => (<div className="panel p-4"><p className="font-mono text-3xl text-fg">{n}</p><p className="mt-1 text-xs text-muted">{l}</p></div>);
@@ -181,7 +191,7 @@ export default function Home() {
           <>
             <section className="panel p-5">
               <h2 className="text-[17px] font-semibold text-fg">Try the workflow with synthetic candidates</h2>
-              <p className="mt-1 max-w-3xl text-sm text-muted">Candidates never sign up. You upload resumes, ATS 2.0 checks project claims against public code, and you decide. Try the full workflow with fictional sample data in one click. No account, API keys or network needed. Live GitHub analysis requires signing in when organization accounts are enabled.</p>
+              <p className="mt-1 max-w-3xl text-sm text-muted">Candidates never sign up. You upload resumes, ATS 2.0 checks project claims against public code, and you decide. Try the full workflow with fictional sample data in one click. No account, API keys or network needed. Organization workspaces check live GitHub repositories after sign-in.</p>
               <div className="mt-4 flex flex-wrap gap-2">
                 <button className="btn btn-primary" onClick={loadSample}><Play size={15} />Load Sample Hiring Batch</button>
                 <button className="btn" onClick={resetDemo}><RotateCcw size={15} />Reset Demo</button>
@@ -205,7 +215,7 @@ export default function Home() {
                 <section className="panel flex flex-wrap items-center justify-between gap-3 p-4">
                   <div className="min-w-0">
                     <p className="label">Active vacancy</p>
-                    <select aria-label="Active vacancy" value={active.id} onChange={(e) => { patch({ activeVacancyId: e.target.value }); setCmp([]); }} className="mt-1 max-w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg">
+                    <select aria-label="Active vacancy" value={active.id} onChange={(e) => patch({ activeVacancyId: e.target.value })} className="mt-1 max-w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg">
                       {vacancies.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}
                     </select>
                   </div>
@@ -225,7 +235,6 @@ export default function Home() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 id="lb" className="text-sm font-semibold text-fg">Ranked candidates for this vacancy</h2>
                     <div className="flex gap-2">
-                      <button className="btn" disabled={cmp.length !== 2} onClick={() => { setShowCmp(true); setCompared(true); }}><GitCompare size={15} />Compare candidates ({cmp.length}/2)</button>
                       {ws.decisions.length > 0 && <button className="btn" onClick={exportDecisions}><Download size={15} />Export decisions</button>}
                     </div>
                   </div>
@@ -234,20 +243,18 @@ export default function Home() {
                       <table className="w-full min-w-[780px] text-left text-sm">
                         <caption className="sr-only">Candidates ranked by score for {active.title}</caption>
                         <thead><tr className="border-b border-line text-[11px] uppercase tracking-wider text-subtle">
-                          <th scope="col" className="w-10 py-2.5 pl-4 font-medium"><span className="sr-only">Compare</span></th>
-                          <th scope="col" className="py-2.5 font-medium">#</th><th scope="col" className="py-2.5 font-medium">Candidate</th>
+                          <th scope="col" className="w-12 py-2.5 pl-4 font-medium">Rank</th><th scope="col" className="py-2.5 font-medium">Candidate</th>
                           <th scope="col" className="py-2.5 font-medium">Score</th><th scope="col" className="py-2.5 font-medium">Potential</th>
                           <th scope="col" className="py-2.5 font-medium" title="Share of checkable claims backed by code">Consistency</th>
                           <th scope="col" className="py-2.5 font-medium">Confidence</th><th scope="col" className="py-2.5 font-medium">Decision</th>
                           <th scope="col" className="py-2.5 pr-4 font-medium"><span className="sr-only">Open</span></th>
                         </tr></thead>
                         <tbody>
-                          {rows.map((r, i) => (
+                          {rows.map((r) => (
                             <tr key={r.c.id} className="border-b border-line last:border-0 hover:bg-sunken/50">
-                              <td className="py-3 pl-4"><input type="checkbox" checked={cmp.includes(r.c.id)} onChange={() => toggleCmp(r.c.id)} aria-label={`Select ${r.c.name} for comparison`} /></td>
-                              <td className="py-3 font-mono text-subtle">{i + 1}</td>
+                              <td className="num py-3 pl-4 text-muted">{rankOf.get(r.c.id) ?? "-"}</td>
                               <td className="py-3"><span className="block font-medium text-fg">{r.c.name}</span><span className="block text-xs text-subtle">{r.c.archetype}{r.c.sample ? " · demo" : ""}</span></td>
-                              <td className="py-3"><span className="font-mono text-lg text-fg">{r.sc.total}</span><span className="ml-1.5 text-xs text-muted">on {r.sc.weightCoverage}%</span>{!isRankable({ normalised: r.sc.normalised, coverage: r.sc.weightCoverage }) && <span className="block text-[11px] text-warn">limited evidence, not ranked</span>}</td>
+                              <td className="py-3"><span className="num text-lg font-semibold text-fg">{r.sc.normalised ?? "-"}</span><span className="ml-1.5 text-xs text-muted">on {r.sc.weightCoverage}%</span>{!isRankable({ normalised: r.sc.normalised, coverage: r.sc.weightCoverage }) && <span className="block text-[11px] text-warn">limited evidence, not ranked</span>}</td>
                               <td className="py-3"><LevelBadge l={r.sc.potential} /></td>
                               <td className="py-3 font-mono text-fg-2">{r.sc.consistency ?? "n/a"}</td>
                               <td className="py-3 font-mono text-fg-2">{r.sc.confidence}</td>
@@ -264,6 +271,39 @@ export default function Home() {
                   )}
                   {rows.length > 0 && <p className="text-xs text-subtle">Scores belong to this vacancy&apos;s rubric and are not comparable with other vacancies.</p>}
                 </section>
+
+                {bars.length > 0 && active && (
+                  <section className="panel p-5" aria-labelledby="perf">
+                    <h2 id="perf" className="text-sm font-semibold text-fg">Candidate performance</h2>
+                    <p className="mt-1 text-xs text-muted">Updates automatically from the assessments. Select a column to open that scorecard.</p>
+                    <div className="mt-4"><PerformanceChart bars={bars} like={{ ok: likeOk, criteria: lfl.criteria, assessable: lfl.assessable }} scoreLabel={ws.template === "campus" ? "Readiness score" : "Assessment score"} onSelect={(id) => { setOpen({ id, tab: "scorecard" }); setOpened(true); }} /></div>
+                  </section>
+                )}
+
+                {rows.length > 1 && active && (
+                  <section aria-labelledby="cmp" className="space-y-2">
+                    <h2 id="cmp" className="text-sm font-semibold text-fg">Criterion-by-criterion comparison</h2>
+                    <div className="panel scroll-thin overflow-x-auto">
+                      <table className="tbl">
+                        <thead><tr><th>Criterion</th>{rows.map((r) => <th key={r.c.id} className="min-w-[110px] text-right">{r.c.name}</th>)}</tr></thead>
+                        <tbody>
+                          {active.rubric.items.map((it) => (
+                            <tr key={it.id}>
+                              <td><span className="text-fg">{it.label}</span> <span className="text-muted">({it.max})</span></td>
+                              {rows.map((r) => {
+                                const b = r.sc.breakdown.find((x) => x.id === it.id);
+                                return <td key={r.c.id} className="text-right" title={b?.basis}>{!b ? <span className="text-subtle">-</span> : b.status === "scored" ? <span className="num text-fg">{b.score}<span className="text-muted">/{b.max}</span></span> : b.status === "pending" ? <span className="text-muted">Pending</span> : <span className="text-subtle">Not available</span>}</td>;
+                              })}
+                            </tr>
+                          ))}
+                          <tr className="bg-sunken/40"><td className="font-medium text-fg">Score (coverage)</td>{rows.map((r) => <td key={r.c.id} className="num text-right font-medium text-fg">{r.sc.normalised ?? "-"} <span className="font-normal text-muted">({r.sc.weightCoverage}%)</span></td>)}</tr>
+                          {likeOk && <tr><td className="text-fg">Like-for-like score <span className="text-muted">({lfl.assessable} shared points)</span></td>{rows.map((r) => { const i = ranked.indexOf(r); return <td key={r.c.id} className="num text-right text-fg">{i >= 0 ? lfl.scores[i] : <span className="text-subtle">-</span>}</td>; })}</tr>}
+                        </tbody>
+                      </table>
+                    </div>
+                    <p className="text-xs text-subtle">Not available means the information was missing and is excluded from that candidate&apos;s total, not scored as zero. Pending criteria wait for a reviewer.</p>
+                  </section>
+                )}
 
                 {ws.template === "campus" && cohortGaps.length > 0 && (
                   <section className="panel p-5" aria-labelledby="gaps">
@@ -311,7 +351,6 @@ export default function Home() {
         <ScorecardDrawer key={`${open.id}-${open.tab}`} c={openRow.c} sc={openRow.sc} rubric={active.rubric} vacancyTitle={active.title} decisions={ws.decisions} initialTab={open.tab}
           onClose={() => setOpen(null)} onDecide={(d: Decision) => setWs((s) => ({ ...s, decisions: [...s.decisions, d] }))} onAnalyze={(url) => analyze(open.id, url)} />
       )}
-      {showCmp && cmpRows.length === 2 && active && <Compare a={cmpRows[0].c} b={cmpRows[1].c} sa={cmpRows[0].sc} sb={cmpRows[1].sc} vacancyTitle={active.title} onClose={() => setShowCmp(false)} />}
     </div>
   );
 }

@@ -18,10 +18,12 @@ const short = (n: string) => (n.length > 16 ? `${n.slice(0, 15)}…` : n);
  * evaluations only. Solid columns are complete assessments; hatched columns are provisional (some criteria are
  * still pending). Unranked candidates are listed separately and never drawn as zero.
  */
-export function PerformanceChart({ bars, like, scoreLabel }: {
+export function PerformanceChart({ bars, like, scoreLabel, onSelect }: {
   bars: Bar[];
   like: { ok: boolean; criteria: string[]; assessable: number };
   scoreLabel: string;
+  /** Opens a candidate in place (the public demo) instead of navigating to its profile. */
+  onSelect?: (id: string) => void;
 }) {
   const router = useRouter();
   const [mode, setMode] = useState<"overall" | "like">("overall");
@@ -86,7 +88,7 @@ export function PerformanceChart({ bars, like, scoreLabel }: {
               const top = y(v);
               return (
                 <a key={b.id} href={b.href} aria-label={`Rank ${b.rank}: ${b.name}, ${mode === "like" ? "like-for-like" : ""} score ${v}, coverage ${b.coverage}%${b.provisional ? ", provisional" : ""}, ${b.status}`}
-                  onClick={(e) => { e.preventDefault(); router.push(b.href); }}
+                  onClick={(e) => { e.preventDefault(); if (onSelect) onSelect(b.id); else router.push(b.href); }}
                   onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)} onFocus={() => setHover(i)} onBlur={() => setHover(null)}
                   className="cursor-pointer outline-none">
                   <rect x={cx - slot / 2} y={PAD_T} width={slot} height={plotH} fill={hover === i ? "rgb(var(--sunken))" : "transparent"} />

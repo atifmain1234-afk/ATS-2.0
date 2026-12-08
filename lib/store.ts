@@ -24,7 +24,8 @@ export interface DataStore {
   clear(): void;
 }
 
-const KEY = "ats2-workspace-v2";
+// Bumped whenever the engine changes what a stored demo workspace means, so stale scores are not shown.
+const KEY = "ats2-workspace-v3";
 
 export const browserStore: DataStore = {
   kind: "browser",
