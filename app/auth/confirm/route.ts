@@ -1,33 +1,29 @@
 import { NextResponse, type NextRequest } from "next/server";
-import type { EmailOtpType } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
-import { safeNextPath } from "@/lib/auth/routes";
+import { afterExchange, decideConfirm, linkErrorPath } from "@/lib/auth/confirm";
 
-const TYPES: EmailOtpType[] = ["email", "signup", "invite", "magiclink", "recovery", "email_change"];
-
-/** Email confirmation. Supports the recommended token_hash link and the PKCE ?code= link. */
+/** Email links land here. See lib/auth/confirm.ts for why token_hash links go to a confirmation page first. */
 export async function GET(request: NextRequest) {
-  const { searchParams } = request.nextUrl;
-  const next = safeNextPath(searchParams.get("next"));
-  const tokenHash = searchParams.get("token_hash");
-  const type = searchParams.get("type") as EmailOtpType | null;
-  const code = searchParams.get("code");
-  const supabase = await createClient();
+  const d = decideConfirm(request.nextUrl.searchParams);
+  const to = (path: string) => {
+    const url = request.nextUrl.clone();
+    const [p, q] = path.split("?");
+    url.pathname = p;
+    url.search = q ? `?${q}` : "";
+    const res = NextResponse.redirect(url);
+    res.headers.set("Referrer-Policy", "no-referrer");
+    res.headers.set("Cache-Control", "no-store");
+    return res;
+  };
 
-  let ok = false;
-  if (tokenHash && type && TYPES.includes(type)) {
-    const { error } = await supabase.auth.verifyOtp({ type, token_hash: tokenHash });
-    ok = !error;
-    if (error) console.error("[auth/confirm] verifyOtp:", error.message);
-  } else if (code) {
-    const { error } = await supabase.auth.exchangeCodeForSession(code);
-    ok = !error;
-    if (error) console.error("[auth/confirm] exchangeCode:", error.message);
+  if (d.kind === "interstitial") {
+    const q = new URLSearchParams({ token_hash: d.tokenHash, type: d.type, next: d.next });
+    return to(`/auth/verify?${q.toString()}`);
   }
-  const url = request.nextUrl.clone();
-  url.search = "";
-  url.pathname = ok ? next.split("?")[0] : "/login";
-  if (ok && next.includes("?")) url.search = next.slice(next.indexOf("?"));
-  if (!ok) url.search = "?e=confirm_failed";
-  return NextResponse.redirect(url);
+  if (d.kind === "link_error") return to(linkErrorPath(d.flow));
+
+  const supabase = await createClient();
+  const { error } = await supabase.auth.exchangeCodeForSession(d.code);
+  if (error) console.error("[auth/confirm] code exchange failed (usually another device):", error.message);
+  return to(afterExchange(!error, d));
 }

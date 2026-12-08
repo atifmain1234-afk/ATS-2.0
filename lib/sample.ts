@@ -1,6 +1,9 @@
-import type { Candidate, ClaimAudit, ClaimStatus, Excerpt, RepoRun, Vacancy } from "./types";
+import type { Candidate, ClaimAudit, RepoRun, Vacancy } from "./types";
 import { presetRubric } from "./rubrics";
 import { extractProfile } from "./profile";
+import { analyze, mergeAudits, type Snap } from "./verify";
+import { extractDeps } from "./github";
+import { claimTexts, extractClaimDetails } from "./claims";
 
 /**
  * DEMONSTRATION DATA. Every person, repository, publication and file below is fictional.
@@ -79,25 +82,29 @@ export const SYNTH_REPOS: Record<string, SynthRepo> = {
   },
 };
 
-/** Builds an excerpt from the synthetic snapshot. Throws if the file or line does not exist, so sample data can never cite fiction. */
-function x(repo: string, file: string, needle: string): Excerpt {
-  const src = SYNTH_REPOS[repo]?.files[file];
-  if (!src) throw new Error(`sample excerpt: ${file} missing in ${repo}`);
-  const lines = src.split("\n");
-  const i = lines.findIndex((l) => l.includes(needle));
-  if (i === -1) throw new Error(`sample excerpt: "${needle}" not in ${file}`);
-  return { file, line: i + 1, text: lines[i].trim() };
-}
 
-const LIM = (repo: string, extra = "") => {
-  const r = SYNTH_REPOS[repo];
-  return `${extra ? extra + " " : ""}Synthetic demo snapshot of ${Object.keys(r.files).length} file(s) from ${r.tree.length}. Static inspection shows code exists, not who wrote it, its quality, or that it runs.`.trim();
-};
-
-function claim(repo: string, c: string, status: ClaimStatus, evidence: string, files: string[], excerpts: Excerpt[], extraLimit = ""): ClaimAudit {
-  return { claim: c, status, evidence, files, excerpts, limitations: LIM(repo, extraLimit), repoUrl: repo };
-}
 const none = (c: string, why: string, lim: string): ClaimAudit => ({ claim: c, status: "Unable to Verify", evidence: why, files: [], excerpts: [], limitations: lim });
+
+/** The synthetic repository as a snapshot the real engine can inspect. */
+function snapOf(url: string): Snap {
+  const [owner, repo] = url.replace("https://github.com/", "").split("/");
+  const r = SYNTH_REPOS[url];
+  const deps = Object.entries(r.files).flatMap(([p, t]) => (/(^|\/)(package\.json|requirements\.txt)$/.test(p) ? extractDeps(p, t) : []));
+  return { owner, repo, tree: r.tree, readme: r.files["README.md"] ?? r.description, deps: [...new Set(deps)], files: r.files, truncated: false, commits: r.commits };
+}
+
+/**
+ * Demo findings are computed by the same verification engine the workspaces use, over the bundled synthetic
+ * snapshots, so the demo never shows results the engine would not produce.
+ */
+function engineFindings(resume: string, repos: string[]) {
+  const texts = claimTexts(extractClaimDetails([resume]));
+  const runs = repos.map((u) => analyze(texts, [snapOf(u)], "personal"));
+  const claims = runs.reduce<ClaimAudit[]>((acc, r) => mergeAudits(acc, r.claims), []);
+  const evidencedSkills = [...new Set(runs.flatMap((r) => r.evidencedSkills))];
+  const questions = runs.flatMap((r) => r.questions).slice(0, 4);
+  return { claims, evidencedSkills, questions };
+}
 
 const run = (repo: string, inspected: number): RepoRun => ({ repoUrl: repo, at: "2026-01-15T10:00:00.000Z", filesInTree: SYNTH_REPOS[repo].tree.length, filesInspected: inspected, commits: SYNTH_REPOS[repo].commits, truncated: false, demo: true, ai: "rules" });
 
@@ -114,9 +121,15 @@ export const SAMPLE_VACANCIES: Vacancy[] = [
 ];
 
 type Base = Omit<Candidate, "id" | "vacancyId" | "profile" | "parseWarnings" | "pages" | "sample">;
+type Draft = Omit<Base, "claims" | "evidencedSkills" | "aiIndicators" | "questions"> & { extraClaims?: ClaimAudit[]; extraQuestions?: Base["questions"] };
 
-const MEERA: Base = {
-  name: "Meera Iyer", archetype: "Genuine Builder",
+function withEngine({ extraClaims = [], extraQuestions = [], ...b }: Draft): Base {
+  const e = engineFindings(b.resumeText, b.repos);
+  return { ...b, claims: [...e.claims, ...extraClaims], evidencedSkills: e.evidencedSkills, aiIndicators: [], questions: [...e.questions, ...extraQuestions].slice(0, 5) };
+}
+
+const MEERA: Base = withEngine({
+  name: "Meera Iyer", archetype: "Evidence-rich builder",
   headline: "Final-year B.Tech CSE. Ships full-stack projects with tests and CI.",
   resumeText: `Meera Iyer
 meera.iyer@example.com
@@ -131,27 +144,13 @@ Integrated Stripe test-mode checkout for paid events.
 ${R.meera}`,
   repos: [R.meera], repoRuns: [run(R.meera, 9)],
   skills: ["React", "Next.js", "TypeScript", "Node.js", "SQL", "Docker", "Testing", "REST APIs", "Git", "Authentication"],
-  evidencedSkills: ["React", "Next.js", "TypeScript", "Node.js", "SQL", "Docker", "Testing", "REST APIs", "Authentication", "Git", "Tailwind CSS"],
-  claims: [
-    claim(R.meera, "Campus Pulse: built an events platform with REST APIs, JWT authentication and PostgreSQL schema for 6 tables.", "Supported", "REST API implemented in the events route; JWT signing and verification implemented; SQL schema migration present.", ["src/app/api/events/route.ts", "src/lib/auth.ts", "db/migrations/001_init.sql"], [x(R.meera, "src/app/api/events/route.ts", "SELECT id, title"), x(R.meera, "src/lib/auth.ts", "jwt.sign")], "The sampled migration defines 2 tables; the claim of 6 tables could not be confirmed."),
-    claim(R.meera, "Implemented unit tests with Vitest covering the booking logic and auth middleware.", "Supported", "Vitest is declared and a booking test with an assertion exists.", ["package.json", "tests/booking.test.ts"], [x(R.meera, "tests/booking.test.ts", "rejects double booking")]),
-    claim(R.meera, "Containerised the app with Docker and set up GitHub Actions CI pipeline.", "Supported", "A Dockerfile and a CI workflow that runs the tests are present.", ["Dockerfile", ".github/workflows/ci.yml"], [x(R.meera, "Dockerfile", "FROM node"), x(R.meera, ".github/workflows/ci.yml", "npm ci && npm test")]),
-    claim(R.meera, "Developed a responsive React dashboard with Next.js and Tailwind components.", "Supported", "React, Next and Tailwind are declared and a component uses Tailwind classes.", ["package.json", "src/components/EventGrid.tsx"], [x(R.meera, "src/components/EventGrid.tsx", "className=")]),
-    claim(R.meera, "Integrated Stripe test-mode checkout for paid events.", "Partially Supported", "Stripe checkout session creation exists, but no webhook handler was found in the sampled files.", ["package.json", "src/app/api/checkout/route.ts"], [x(R.meera, "src/app/api/checkout/route.ts", "checkout.sessions.create")], "Test mode could not be confirmed from code alone."),
-  ],
-  aiIndicators: [],
-  strengths: ["Every major claim traces to a specific file", "Tests cover business logic, not just trivial paths", "Consistent commit history (84 commits)"],
+  strengths: ["Project claims trace to specific files", "Tests cover the booking logic", "84 commits in the linked repository"],
   gaps: ["Stripe webhook handling not found in sampled files", "No AWS exposure evidenced"],
-  questions: [
-    { q: "In src/lib/auth.ts, how does token verification handle expiry and rotation, and how would you test the failure path?", anchor: "src/lib/auth.ts" },
-    { q: "tests/booking.test.ts covers seat booking. What race condition could double-book a seat and how would you prevent it in PostgreSQL?", anchor: "tests/booking.test.ts" },
-    { q: "src/app/api/checkout/route.ts creates a session. Where would the webhook confirm payment, and what happens if it fires twice?", anchor: "src/app/api/checkout/route.ts" },
-  ],
-};
+});
 
-const ROHAN: Base = {
-  name: "Rohan Malhotra", archetype: "Resume Inflator",
-  headline: "Lists 14 technologies and large-scale systems. The repository shows a thin project.",
+const ROHAN: Base = withEngine({
+  name: "Rohan Malhotra", archetype: "Broad claims, thin evidence",
+  headline: "Lists 14 technologies. The linked repository shows a small Express project.",
   resumeText: `Rohan Malhotra
 rohan.m@example.com
 B.Tech Information Technology, 2025. 2 years of full-stack experience.
@@ -166,30 +165,12 @@ Achieved 95% test coverage with automated unit tests.
 ${R.rohan}`,
   repos: [R.rohan], repoRuns: [run(R.rohan, 2)],
   skills: ["React", "Node.js", "Express", "MongoDB", "SQL", "Docker", "AWS", "Machine Learning", "Deep Learning", "NLP", "TypeScript", "Testing", "REST APIs", "Authentication"],
-  evidencedSkills: ["Node.js", "Express", "REST APIs", "JavaScript", "Git"],
-  claims: [
-    claim(R.rohan, "Developed a real-time chat platform with WebSockets serving 10,000+ users.", "Not Found", "No WebSocket dependency, implementation or file pattern found in nexus-connect.", [], [], "The feature may exist in files that were not sampled. The user-scale figure cannot be verified statically."),
-    claim(R.rohan, "Implemented JWT and OAuth authentication with role-based access control.", "Partially Supported", "A login route exists but compares hard-coded credentials; no JWT or OAuth library is used.", ["server.js"], [x(R.rohan, "server.js", 'app.post("/login"')]),
-    claim(R.rohan, "Deployed microservices on Kubernetes with a full CI/CD pipeline.", "Not Found", "No Dockerfile, Kubernetes manifest or workflow file in the repository tree.", [], [], "Deployment may be described elsewhere. Nothing in the repository shows it."),
-    claim(R.rohan, "Built an ML recommendation engine with 98% accuracy using deep learning.", "Not Found", "No ML dependency, training code or model files found.", [], [], "The accuracy figure cannot be verified statically."),
-    claim(R.rohan, "Designed a scalable React frontend and improved page load by 60%.", "Contradicted", "The dependency manifest shows Express and EJS templates, and no React.", ["package.json"], [], "Based on the dependency manifest only. The performance figure cannot be verified statically."),
-    claim(R.rohan, "Achieved 95% test coverage with automated unit tests.", "Not Found", "No test files or test framework in the dependencies.", [], [], "A coverage figure cannot be verified statically."),
-  ],
-  aiIndicators: [
-    "rohan-malhotra/nexus-connect: the codebase arrived in a single commit. Worth asking how the project was developed.",
-    "rohan-malhotra/nexus-connect: contains an AI-assistant configuration file (AGENTS.md). Many teams use these openly; it indicates tooling, not misconduct.",
-  ],
-  strengths: ["Working Express server with a basic REST route", "Clear communication style in the README"],
-  gaps: ["5 of 6 resume claims have no matching implementation in the inspected repository", "Skills section lists 14 technologies; 5 are evidenced in code", "Frontend claim contradicted by the dependency manifest. The candidate may have used React elsewhere."],
-  questions: [
-    { q: "Your resume says you built real-time chat on WebSockets. Point me to where this lives in the repository and walk me through it.", anchor: "resume" },
-    { q: "server.js handles login. How are credentials checked, why is there no JWT library, and how would you add role-based access?", anchor: "server.js" },
-    { q: "You list React but package.json has no React. Which project used it, and can you show that code?", anchor: "package.json" },
-  ],
-};
+  strengths: ["Working Express server with a login route"],
+  gaps: ["Several project claims could not be matched to code in the linked repository", "Most listed skills are stated only; few are shown in code"],
+});
 
-const SANA: Base = {
-  name: "Sana Qureshi", archetype: "Non-Linear Career Switcher",
+const SANA: Base = withEngine({
+  name: "Sana Qureshi", archetype: "Career switcher",
   headline: "Former biology teacher, 9 months into software. Steep, visible growth.",
   resumeText: `Sana Qureshi
 sana.q@example.com
@@ -204,25 +185,12 @@ ${R.sanaQuiz}
 ${R.sanaDash}`,
   repos: [R.sanaQuiz, R.sanaDash], repoRuns: [run(R.sanaQuiz, 6), run(R.sanaDash, 2)],
   skills: ["JavaScript", "React", "Node.js", "Express", "SQL", "Git", "Communication", "Data Analysis"],
-  evidencedSkills: ["JavaScript", "React", "Node.js", "Express", "SQL", "Git", "REST APIs", "Testing", "Data Analysis"],
-  claims: [
-    claim(R.sanaQuiz, "Built a quiz app with React where teachers create question banks and view class analytics.", "Supported", "React is declared; a question-bank editor component and a bank model exist.", ["package.json", "src/components/BankEditor.jsx", "server/models/bank.js"], [x(R.sanaQuiz, "src/components/BankEditor.jsx", "useState"), x(R.sanaQuiz, "server/models/bank.js", "question_bank")], "The class analytics view was not found in this repository."),
-    claim(R.sanaQuiz, "Developed a REST API with Express and SQLite to store results.", "Supported", "Express and sqlite3 are declared and a results router stores and loads results.", ["package.json", "server/routes/results.js"], [x(R.sanaQuiz, "server/routes/results.js", 'router.post("/results"')]),
-    claim(R.sanaQuiz, "Wrote tests for the scoring functions using Jest.", "Partially Supported", "Jest is declared and one scoring test exists. Edge cases are only lightly covered.", ["package.json", "server/scoring.test.js"], [x(R.sanaQuiz, "server/scoring.test.js", "counts correct answers")]),
-    claim(R.sanaDash, "Created a data dashboard that charts student performance over time.", "Supported", "chart.js is declared and a Trend component renders a line chart.", ["package.json", "src/Trend.jsx"], [x(R.sanaDash, "src/Trend.jsx", 'type: "line"')]),
-  ],
-  aiIndicators: [],
-  strengths: ["Steady learning curve: 61 commits across two projects", "Domain insight from teaching: built for a real user need", "All stated project claims trace to code"],
+  strengths: ["61 commits across two projects", "Built for a real classroom need"],
   gaps: ["No TypeScript, Docker or cloud exposure yet", "Test coverage is thin", "Limited production experience"],
-  questions: [
-    { q: "In server/scoring.test.js, which scoring edge cases are not covered, and how would you find them?", anchor: "server/scoring.test.js" },
-    { q: "server/routes/results.js writes to SQLite. What breaks when 200 students submit at once, and how would you move to PostgreSQL?", anchor: "server/routes/results.js" },
-    { q: "src/Trend.jsx renders chart data. How do you avoid re-render cost as results grow?", anchor: "src/Trend.jsx" },
-  ],
-};
+});
 
-const ANITA: Base = {
-  name: "Dr. Anita Deshmukh", archetype: "University Faculty Applicant",
+const ANITA: Base = withEngine({
+  name: "Dr. Anita Deshmukh", archetype: "Faculty applicant",
   headline: "PhD in ML. Strong teaching and research record. Credentials need document verification.",
   resumeText: `Dr. Anita Deshmukh
 anita.d@example.edu
@@ -234,21 +202,14 @@ Specializations: Machine Learning, Deep Learning, NLP, Python, Data Analysis.
 ${R.anita}`,
   repos: [R.anita], repoRuns: [run(R.anita, 2)],
   skills: ["Machine Learning", "Deep Learning", "NLP", "Python", "Data Analysis"],
-  evidencedSkills: ["Machine Learning", "Python", "Data Analysis"],
-  claims: [
-    claim(R.anita, "Developed an open lab manual and auto-grader for Machine Learning practicals.", "Supported", "scikit-learn is declared and the auto-grader scores submissions with a metric.", ["requirements.txt", "autograder/grade.py", "labs/01_regression.ipynb"], [x(R.anita, "autograder/grade.py", "r2_score(truth")]),
+  strengths: ["Advanced qualification aligned to the vacancy", "Substantial teaching tenure and postgraduate supervision stated", "Teaching materials are public and reviewable"],
+  gaps: ["Publication list not yet verified against Scopus or ORCID", "Demonstration class not yet held"],
+  extraClaims: [
     none("14 publications in peer-reviewed journals and conferences including IEEE and Springer venues.", "Publications live outside GitHub. Verify through Scopus, ORCID or DBLP.", "Not checkable from repository evidence."),
     none("9 years of teaching experience as Lecturer and Assistant Professor in Machine Learning, Data Analysis and Python programming.", "Employment history needs experience letters from the institution.", "Not checkable from repository evidence."),
   ],
-  aiIndicators: [],
-  strengths: ["Advanced qualification aligned to the vacancy", "Substantial teaching tenure and postgraduate supervision stated", "Teaching materials are public and reviewable"],
-  gaps: ["Publication list not yet verified against Scopus or ORCID", "Demonstration class not yet held"],
-  questions: [
-    { q: "autograder/grade.py scores student notebooks. How do you prevent students from gaming the grader, and how do you handle partial credit?", anchor: "autograder/grade.py" },
-    { q: "labs/01_regression.ipynb introduces regression. How do you adapt it for a class with mixed maths backgrounds?", anchor: "labs/01_regression.ipynb" },
-    { q: "Pick one of your 14 publications. Which result would you reproduce live in class, and what is its main limitation?", anchor: "publications" },
-  ],
-};
+  extraQuestions: [{ q: "Pick one of your 14 publications. Which result would you reproduce live in class, and what is its main limitation?", anchor: "publications" }],
+});
 
 function build(b: Base, vacancyId: string, suffix: string): Candidate {
   return structuredClone({ ...b, id: `s-${suffix}`, vacancyId, profile: extractProfile(b.resumeText), parseWarnings: [], pages: 1, sample: true }) as Candidate;

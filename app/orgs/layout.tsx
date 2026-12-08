@@ -14,12 +14,12 @@ export default async function OrgsLayout({ children }: { children: React.ReactNo
   const user = await requireUser("/orgs");
   return (
     <div className="min-h-screen">
-      <header className="border-b border-ink-700">
+      <header className="border-b border-line">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
-          <Link href="/orgs" className="flex items-center gap-2 text-white"><ShieldCheck size={22} /><span className="font-semibold">ATS 2.0</span><span className="text-xs text-neutral-500">Organizations</span></Link>
+          <Link href="/orgs" className="flex items-center gap-2 text-fg"><ShieldCheck size={22} /><span className="font-semibold">ATS 2.0</span><span className="text-xs text-subtle">Organizations</span></Link>
           <div className="flex items-center gap-3 text-sm">
-            <Link href="/" className="text-neutral-400 hover:text-white">Public demo</Link>
-            <span className="hidden text-neutral-500 sm:inline">{user.email}</span>
+            <Link href="/" className="text-muted hover:text-fg">Public demo</Link>
+            <span className="hidden text-subtle sm:inline">{user.email}</span>
             <form action={signOut}><button className="btn" type="submit"><LogOut size={14} />Sign out</button></form>
           </div>
         </div>

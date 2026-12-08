@@ -14,7 +14,7 @@ export default function RetryButton({ orgId, docId }: { orgId: string; docId: st
         onClick={() => start(async () => { const r = await processUpload(orgId, docId); setMsg(r.message); router.refresh(); })}>
         {pending ? "Retrying…" : "Retry"}
       </button>
-      {msg && <span className="text-xs text-neutral-400">{msg}</span>}
+      {msg && <span className="text-xs text-muted">{msg}</span>}
     </span>
   );
 }

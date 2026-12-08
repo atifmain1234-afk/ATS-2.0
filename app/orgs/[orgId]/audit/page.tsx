@@ -26,18 +26,18 @@ export default async function Audit({ params, searchParams }: { params: Promise<
   const rows = ev.data ?? [];
   return (
     <section className="panel p-5" aria-labelledby="audit">
-      <h2 id="audit" className="text-sm font-semibold text-white">Audit history</h2>
-      <p className="mt-1 text-xs text-neutral-500">Recorded by the database for every change, including direct API calls. Owners and admins only. Entries hold identifiers and states, not candidate personal data.</p>
-      <ul className="mt-3 divide-y divide-ink-800 text-sm">
+      <h2 id="audit" className="text-sm font-semibold text-fg">Audit history</h2>
+      <p className="mt-1 text-xs text-subtle">Recorded by the database for every change, including direct API calls. Owners and admins only. Entries hold identifiers and states, not candidate personal data.</p>
+      <ul className="mt-3 divide-y divide-line text-sm">
         {rows.map((e) => (
           <li key={e.id} className="flex flex-wrap gap-3 py-2">
-            <span className="w-44 shrink-0 text-xs text-neutral-500">{new Date(e.at).toLocaleString()}</span>
-            <span className="text-neutral-200">{LABEL[e.entity] ?? e.entity} · {e.action}</span>
-            <span className="flex-1 truncate font-mono text-[11px] text-neutral-500">{Object.entries(e.detail as Record<string, unknown>).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join("|") : String(v)}`).join(" ")}</span>
-            <span className="text-xs text-neutral-400">{e.actor ? who.get(e.actor) ?? "Former member" : "System"}</span>
+            <span className="w-44 shrink-0 text-xs text-subtle">{new Date(e.at).toLocaleString()}</span>
+            <span className="text-fg">{LABEL[e.entity] ?? e.entity} · {e.action}</span>
+            <span className="flex-1 truncate font-mono text-[11px] text-subtle">{Object.entries(e.detail as Record<string, unknown>).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join("|") : String(v)}`).join(" ")}</span>
+            <span className="text-xs text-muted">{e.actor ? who.get(e.actor) ?? "Former member" : "System"}</span>
           </li>
         ))}
-        {rows.length === 0 && <li className="py-3 text-neutral-500">No events{Number.isFinite(before) ? " before this point" : " yet"}.</li>}
+        {rows.length === 0 && <li className="py-3 text-subtle">No events{Number.isFinite(before) ? " before this point" : " yet"}.</li>}
       </ul>
       {rows.length === 50 && <Link className="btn mt-4" href={`?before=${rows[rows.length - 1].id}`}>Older</Link>}
     </section>

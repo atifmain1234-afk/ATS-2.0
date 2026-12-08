@@ -108,11 +108,11 @@ describe("Phase 6: AI notes are minimised, validated and stored as unverified", 
   it("send no contact details, drop unsupported content and never change the score", async () => {
     process.env.GEMINI_API_KEY = "k";
     let body = "";
-    const reply = { summary: "Skills are stated and the orders API is verified in code; practical assessment is pending.", requirements: [
+    const reply = { summary: "Skills are stated and the orders API is verified in code; practical assessment is pending.", strengths: [], experience: [], verify: [], missing: [], requirements: [
       { skill: "SQL", assessment: "stated", quote: "Skills: SQL, REST APIs, Testing", note: "" },
       { skill: "Docker", assessment: "evidenced", quote: "Deployed with Kubernetes", note: "" }],
       claims: [{ claim: "Built a REST API with JWT authentication and PostgreSQL", kind: "technical", checkable: true }],
-      questions: [{ q: "How is the JWT verified on each request in your server?", anchor: "src/server.js" }, { q: "Describe your Kafka cluster setup in detail?", anchor: "infra/kafka.yml" }], concerns: [] };
+      questions: [{ q: "How is the JWT verified on each request in your server?", anchor: "src/server.js" }, { q: "Describe your Kafka cluster setup in detail?", anchor: "infra/kafka.yml" }] };
     const f = mockNetwork({ gemini: () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(reply) }] } }] }), { status: 200 }) });
     f.mockImplementationOnce(async (input: string | URL, init?: RequestInit) => { body = String(init?.body); return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(reply) }] } }] }), { status: 200 }); });
     const before = await latest(app);
@@ -130,7 +130,7 @@ describe("Phase 6: AI notes are minimised, validated and stored as unverified", 
     process.env.GEMINI_API_KEY = "k";
     const f = mockNetwork({ gemini: () => new Response("", { status: 500 }) });
     await db.query("update private.ai_usage set calls = 200 where organization_id = $1", [org]);
-    expect(await generateInsight(as(U.recruiter), U.recruiter.id, org, app)).toMatchObject({ ok: false });
+    expect(await generateInsight(as(U.recruiter), U.recruiter.id, org, app, { force: true })).toMatchObject({ ok: false });
     expect(f.mock.calls.some((c) => String(c[0]).includes("generativelanguage"))).toBe(false);
   });
 });

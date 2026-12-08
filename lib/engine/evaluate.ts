@@ -1,6 +1,7 @@
 import type { ClaimAudit, PotentialLevel, Rubric } from "@/lib/types";
 import { RubricError, assessOf, validateRubric } from "@/lib/rubrics";
 import { findSkills } from "@/lib/skills";
+import { MIN_RANK_COVERAGE } from "./compare";
 
 /**
  * Deterministic, explainable evaluation of one candidate against ONE rubric version.
@@ -11,9 +12,13 @@ import { findSkills } from "@/lib/skills";
  * - Human-assessed criteria are `pending` until a reviewer scores them; never guessed.
  * - Integrations not yet available (GitHub verification) are `pending`, never simulated.
  * - Sharing code never lowers credit: a stated skill earns the same credit with or without repositories.
+ * - No cross-criterion contamination (ATS-015): repository findings affect only project evidence and
+ *   code-evidenced skills, never stated experience or education.
+ * - Only repositories declared as the candidate's own or team work are credited (ATS-011).
+ * - Results with unassessed criteria are provisional and say which criteria are missing (ATS-007).
  * normalised = awarded / assessable × 100; coverage = assessable / 100 (rubrics total exactly 100).
  */
-export const ENGINE_VERSION = "2.0.0";
+export const ENGINE_VERSION = "2.1.0";
 
 export type CriterionStatus = "scored" | "not_available" | "pending";
 export type Confidence = "high" | "medium" | "low";
@@ -74,6 +79,10 @@ export interface ScoringInput {
   verification: "available" | "not_run" | "pending_integration";
   /** Latest reviewer score per human-assessed criterion id. */
   assessments?: Record<string, { points: number; note: string; by?: string | null; at?: string }>;
+  /** Pages whose reading order could not be trusted (two columns that could not be separated). */
+  unreliablePages?: number[];
+  /** Linked repositories not credited as the candidate's work (references, forks, unclear). */
+  excludedRepos?: { url: string; relation: string }[];
 }
 
 export interface EvaluationResult {
@@ -87,6 +96,10 @@ export interface EvaluationResult {
   /** 0-100: how much and how strong the assessed evidence is. Not a judgement of the candidate. */
   confidence: number;
   potential: PotentialLevel;
+  /** True while any criterion is pending or not available: the readiness band is not final. */
+  provisional: boolean;
+  /** Labels of criteria that are not assessed yet. */
+  missingCriteria: string[];
   consistency: number | null;
   flags: string[];
 }
@@ -141,6 +154,60 @@ export function levelFor(total: number, confidence: number): PotentialLevel {
   return "Limited Alignment";
 }
 
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MON = "(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?";
+const RANGE_RE = new RegExp(`(?:${MON}\\s+)?((?:19|20)\\d{2})\\s*(?:-|–|—|to)\\s*(present|current|now|(?:${MON}\\s+)?((?:19|20)\\d{2}))`, "gi");
+const EDU_LINE = /\b(b\.?\s?tech|m\.?\s?tech|bachelor|master|b\.?sc|m\.?sc|university|college|school|cgpa|gpa|degree|semester|class of)\b/i;
+const monthIdx = (m?: string) => (m ? Math.max(0, MONTHS.indexOf(m.slice(0, 3).toLowerCase())) : 0);
+
+/**
+ * Stated work experience: explicit "N years" statements, plus dated ranges on work lines (merged so overlapping
+ * roles are not double counted). Internships count with their stated duration (ATS-006).
+ */
+export function experienceOf(lines: Line[], now = new Date()): { factor: number; summary: string; evidence: Line[]; confidence: Confidence } | null {
+  let stated = 0;
+  let statedLine: Line | null = null;
+  const intervals: [number, number, Line][] = [];
+  let intern: Line | null = null;
+  for (const l of lines) {
+    for (const m of l.text.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*(?:years|yrs)\b([^.\n]{0,40})/gi)) {
+      if (/teach|taught|lectur/i.test(m[2]) || /teach|taught/i.test(l.text.slice(Math.max(0, (m.index ?? 0) - 20), m.index))) continue;
+      const y = parseFloat(m[1]);
+      if (y > stated && y < 60 && /experience|work|industry|professional|develop|engineer|analyst/i.test(l.text)) { stated = y; statedLine = l; }
+    }
+    const work = /\b(intern(ship)?|engineer|developer|analyst|associate|consultant|manager|scientist|assistant|trainee|freelance|worked|experience)\b/i.test(l.text);
+    const explicitWork = /\b(intern(ship)?|worked|experience)\b/i.test(l.text);
+    if (work && (!EDU_LINE.test(l.text) || explicitWork)) {
+      // Date ranges on education lines are study periods, never work.
+      if (!EDU_LINE.test(l.text)) for (const m of l.text.matchAll(RANGE_RE)) {
+        const start = parseInt(m[2], 10) * 12 + monthIdx(m[1]);
+        const end = /present|current|now/i.test(m[3]) ? now.getFullYear() * 12 + now.getMonth() : parseInt(m[5], 10) * 12 + monthIdx(m[4]) + (m[4] ? 0 : 11);
+        if (end > start && end - start < 12 * 45) intervals.push([start, end, l]);
+      }
+      const mo = /(\d+)\s*(?:-\s*)?months?\b/i.exec(l.text);
+      if (mo && /intern|experience|worked|role/i.test(l.text) && !intervals.some((x) => x[2] === l)) intervals.push([0, parseInt(mo[1], 10), l]);
+    }
+    if (!intern && /\bintern(ship)?\b/i.test(l.text)) intern = l;
+  }
+  // Merge overlapping dated intervals (absolute months) and add undated month counts.
+  const dated = intervals.filter((i) => i[0] > 0).sort((a, b) => a[0] - b[0]);
+  let months = 0, curS = -1, curE = -1;
+  for (const [s0, e0] of dated) {
+    if (s0 > curE) { if (curE > curS) months += curE - curS; curS = s0; curE = e0; } else curE = Math.max(curE, e0);
+  }
+  if (curE > curS) months += curE - curS;
+  months += intervals.filter((i) => i[0] === 0).reduce((a, i) => a + i[1], 0);
+  const fromRanges = months / 12;
+  const years = Math.max(stated, fromRanges);
+  const evidence = [...new Set([statedLine, ...intervals.map((i) => i[2]), intern].filter((x): x is Line => !!x))].slice(0, 4);
+  if (years > 0) {
+    const how = stated >= fromRanges ? "stated" : `from ${intervals.length} dated role${intervals.length > 1 ? "s" : ""}`;
+    return { factor: clamp(years / 2), summary: `${r1(years)} year(s) of work experience (${how}).`, evidence, confidence: intervals.length ? "medium" : "low" };
+  }
+  if (intern) return { factor: 0.25, summary: "An internship is stated without dates or duration.", evidence: [intern], confidence: "low" };
+  return null;
+}
+
 const NO_TEXT = "No text could be read from the resume (it may be scanned). Correct the extracted details or assess by hand.";
 
 export function evaluate(rubric: Rubric, input: ScoringInput): EvaluationResult {
@@ -158,7 +225,9 @@ export function evaluate(rubric: Rubric, input: ScoringInput): EvaluationResult 
   if (input.extraction === "none") flags.push("No readable text: resume-based criteria are not assessed. The candidate is not penalised.");
   if (input.extraction === "partial") flags.push("Some pages could not be read: resume-based evidence may be incomplete. Confidence is lowered, scores are not.");
   if (input.verification === "pending_integration") flags.push("GitHub verification is pending integration. Project evidence is excluded, not scored.");
-  if (input.verification === "not_run") flags.push("Repository verification has not been run yet. Project evidence is excluded until it is, never scored as zero.");
+  if (input.verification === "not_run") flags.push("Repository checks have not finished yet. Project evidence is excluded until they do, never scored as zero.");
+  if (input.unreliablePages?.length) flags.push(`Reading order on page${input.unreliablePages.length > 1 ? "s" : ""} ${input.unreliablePages.join(", ")} could not be trusted. Claims from ${input.unreliablePages.length > 1 ? "those pages" : "that page"} need a human check. Not penalised.`);
+  for (const r of input.excludedRepos ?? []) flags.push(`${r.url.replace("https://github.com/", "")} is ${r.relation === "third_party" ? "a reference or learning resource" : r.relation === "fork_or_tutorial" ? "a fork, tutorial or template" : "linked without saying how the candidate was involved"}; its content is not credited as the candidate's own work.`);
 
   // ---- requirement → evidence mapping
   const requirements: RequirementMatch[] = [];
@@ -209,7 +278,7 @@ export function evaluate(rubric: Rubric, input: ScoringInput): EvaluationResult 
         const missingReq = requirements.filter((m) => m.kind === "required" && (m.status === "not_found" || m.status === "unreadable")).map((m) => m.skill);
         const inCode = requirements.filter((m) => m.status === "evidenced_in_code").length;
         criteria.push(scored(f,
-          `${found.length} of ${requirements.length} listed skills found (${inCode} evidenced in code, ${found.length - inCode} stated only).${missingReq.length ? ` Not found: ${missingReq.join(", ")}.` : ""} Stated skills earn half credit; code evidence earns full credit.`,
+          `${found.length} of ${requirements.length} listed skills found (${inCode} evidenced in code, ${found.length - inCode} stated only).${missingReq.length ? ` Not detected in the available material: ${missingReq.join(", ")} (wording may differ; a recruiter can add them).` : ""} Stated skills earn half credit; skills shown in the candidate's own repository code earn full credit.`,
           found.flatMap((m) => m.evidence.map((e) => ({ ...e, text: `${m.skill}: ${e.text}` }))),
           inCode > found.length / 2 ? "high" : "medium"));
         break;
@@ -229,42 +298,27 @@ export function evaluate(rubric: Rubric, input: ScoringInput): EvaluationResult 
           break;
         }
         if (checked.length === 0) {
-          criteria.push(notAvailable(input.repos.length ? "No claim could be checked against the repositories yet." : "No public repository link. Not a negative signal; ask for work samples instead."));
+          const credited = input.repos.length - (input.excludedRepos?.length ?? 0);
+          criteria.push(notAvailable(
+            input.repos.length === 0 ? "No public repository link. Not a negative signal; ask for work samples instead."
+              : credited === 0 ? "The linked repositories are references, forks or have an unclear relationship to the candidate, so they are not used as the candidate's project evidence. Not a negative signal."
+              : "No claim could be checked against inspectable source code (for example, the repository had no readable source files). Not scored as zero."));
           break;
         }
         const count = (st: string) => checked.filter((x) => x.status === st).length;
-        const avg = checked.reduce((a, x) => a + (x.status === "Supported" ? 1 : x.status === "Partially Supported" ? 0.5 : x.status === "Contradicted" ? -0.5 : 0), 0) / checked.length;
-        const f = clamp(avg) * clamp(0.5 + checked.length / 6);
+        // Share of checked claims with implementation evidence (partial = half). No breadth multiplier.
+        const f = checked.reduce((a, x) => a + (x.status === "Supported" ? 1 : x.status === "Partially Supported" ? 0.5 : 0), 0) / checked.length;
         criteria.push(scored(f,
-          `${count("Supported")} supported, ${count("Partially Supported")} partial, ${count("Not Found")} not found, ${count("Contradicted")} contradicted of ${checked.length} checkable claims.`,
+          `${count("Supported")} supported, ${count("Partially Supported")} partly supported, ${count("Not Found")} not detected${count("Contradicted") ? `, ${count("Contradicted")} conflicting` : ""} of ${checked.length} claim(s) checked against the candidate's declared repositories. Repository content shows what exists, not who wrote it.`,
           checked.flatMap((c) => c.files.slice(0, 1).map((f) => ({ source: "code" as const, text: `${c.status}: ${cut(c.claim, 80)} (${f})` }))),
           checked.length >= 3 ? "high" : "medium"));
         break;
       }
       case "experience": {
-        let best = 0;
-        let bestLine: Line | null = null;
-        let intern: Line | null = null;
-        for (const l of lines) {
-          for (const m of l.text.matchAll(/(\d+(?:\.\d+)?)\s*\+?\s*(?:years|yrs)([^.\n]{0,40})/gi)) {
-            if (/teach|taught|lectur/i.test(m[2]) || /teach|taught/i.test(l.text.slice(Math.max(0, (m.index ?? 0) - 20), m.index))) continue;
-            const y = parseFloat(m[1]);
-            if (y > best && y < 60) { best = y; bestLine = l; }
-          }
-          for (const m of l.text.matchAll(/(\d+)\s*months?/gi)) {
-            const y = parseInt(m[1], 10) / 12;
-            if (y > best && y < 60) { best = y; bestLine = l; }
-          }
-          if (!intern && /\bintern(ship)?\b/i.test(l.text)) intern = l;
-        }
-        if (!bestLine && !intern) { criteria.push(notAvailable(noText ? NO_TEXT : "No dated work experience or internship stated.")); break; }
-        const baseF = Math.max(best / 2, intern ? 0.6 : 0);
-        // Stated experience is discounted only when checked evidence exists and contradicts the resume.
-        const factor = consistency === null ? 1 : 0.4 + 0.6 * (consistency / 100);
-        const ev = [bestLine, intern].filter((x): x is Line => !!x).map(ref);
-        criteria.push(scored(baseF * factor,
-          `${best ? `${r1(best)} year(s) stated` : "Internship stated"}${consistency === null ? "" : `; adjusted by claim-evidence consistency (${consistency})`}. Self-reported, not externally verified.`,
-          ev, "medium"));
+        const exp = experienceOf(lines);
+        if (!exp) { criteria.push(notAvailable(noText ? NO_TEXT : "No dated work experience or internship stated.")); break; }
+        // Stated experience only. Repository findings never change this criterion (ATS-015).
+        criteria.push(scored(exp.factor, `${exp.summary} Self-reported, not externally verified. Full credit from 2 years.`, exp.evidence.map(ref), exp.confidence));
         break;
       }
       case "education": {
@@ -306,8 +360,10 @@ export function evaluate(rubric: Rubric, input: ScoringInput): EvaluationResult 
   const weight = { high: 1, medium: 0.65, low: 0.35 } as const;
   const quality = scoredItems.length ? scoredItems.reduce((a, c) => a + weight[c.confidence ?? "low"], 0) / scoredItems.length : 0;
   const confidence = Math.round(coverage * 0.55 + quality * 45);
+  const missingCriteria = criteria.filter((c) => c.status !== "scored").map((c) => c.label);
+  const potential: PotentialLevel = coverage < MIN_RANK_COVERAGE || normalised === null ? "Insufficient Evidence" : levelFor(normalised, confidence);
   return {
     engineVersion: ENGINE_VERSION, criteria, requirements, awarded, assessable, normalised, coverage,
-    confidence, potential: levelFor(normalised ?? 0, confidence), consistency, flags,
+    confidence, potential, provisional: missingCriteria.length > 0, missingCriteria, consistency, flags,
   };
 }

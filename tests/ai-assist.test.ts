@@ -21,7 +21,11 @@ describe("data minimisation", () => {
 
 describe("validation outside the model", () => {
   const reply: AiAssessment = {
-    summary: "The scorecard rests on stated skills and one internship; project evidence is not verified yet.",
+    summary: "Stated skills cover the core stack. The candidate scored 72 out of 100 on this rubric.",
+    strengths: [{ text: "Has built an authenticated API", quote: "Built a REST API with JWT authentication in Node.js" }, { text: "Led large teams", quote: "Led a team of 40 engineers" }],
+    experience: [],
+    verify: ["Confirm who built the orders API.", "Coverage is only 50%, check more."],
+    missing: ["No internship dates are given."],
     requirements: [
       { skill: "SQL", assessment: "stated", quote: "Skills: React, SQL, Testing", note: "" },
       { skill: "Node.js", assessment: "evidenced", quote: "REST API with JWT authentication in Node.js", note: "" },
@@ -30,7 +34,6 @@ describe("validation outside the model", () => {
     ],
     claims: [{ claim: "Built a REST API with JWT authentication in Node.js", kind: "technical", checkable: true }, { claim: "Led a team of 40 engineers at a unicorn startup", kind: "other", checkable: false }],
     questions: [{ q: "Walk me through how the JWT is validated on each request?", anchor: "src/server.js" }, { q: "Explain the deployment pipeline you built for this?", anchor: "infra/made-up.tf" }],
-    concerns: ["Confirm the internship dates."],
   };
   it("drops fabricated quotes, ungrounded claims, unknown skills and fake anchors; never lets the model claim code evidence", () => {
     const sent = minimize(pages.join("\n"), input.identity);
@@ -41,6 +44,11 @@ describe("validation outside the model", () => {
     expect(output.claims.map((c) => c.claim)).toEqual(["Built a REST API with JWT authentication in Node.js"]);
     expect(output.questions.map((q) => q.anchor)).toEqual(["src/server.js"]);
     expect(validation).toMatchObject({ requirements: 1, quotes: 1, claims: 1, questions: 1 });
+    // Strengths must quote the resume verbatim; scores are never restated by the model (ATS-017).
+    expect(output.strengths.map((x) => x.text)).toEqual(["Has built an authenticated API"]);
+    expect(output.summary).toBe("Stated skills cover the core stack.");
+    expect(output.verify).toEqual(["Confirm who built the orders API."]);
+    expect(validation).toMatchObject({ ungrounded: 1, numbers: 2 });
   });
 });
 
@@ -59,7 +67,7 @@ describe("Gemini call", () => {
     let sentBody = ""; let url = ""; let key = "";
     vi.stubGlobal("fetch", vi.fn(async (u: string, init: RequestInit) => {
       url = u; sentBody = String(init.body); key = (init.headers as Record<string, string>)["x-goog-api-key"];
-      const text = JSON.stringify({ summary: "Skills are stated; repository work is not verified yet, so project evidence is excluded.", requirements: [{ skill: "SQL", assessment: "stated", quote: "Skills: React, SQL, Testing", note: "" }], claims: [], questions: [], concerns: [] });
+      const text = JSON.stringify({ summary: "Skills are stated; repository work is not verified yet.", strengths: [], experience: [], verify: [], missing: [], requirements: [{ skill: "SQL", assessment: "stated", quote: "Skills: React, SQL, Testing", note: "" }], claims: [], questions: [] });
       return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] }), { status: 200 });
     }));
     const out = await aiAssessment(input);

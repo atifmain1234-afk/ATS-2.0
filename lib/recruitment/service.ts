@@ -3,11 +3,12 @@ import { createHash, randomUUID } from "node:crypto";
 import type { createClient } from "@/lib/supabase/server";
 import type { Rubric } from "@/lib/types";
 import { evaluate, ENGINE_VERSION, type EvaluationResult, type ScoringInput } from "@/lib/engine/evaluate";
-import { extractionLevel, type Diagnostic } from "@/lib/pdf/layout";
+import { extractionLevel, unreliablePages, type Diagnostic } from "@/lib/pdf/layout";
 import { parsePdfBytes, PdfError } from "@/lib/ingest/pdf";
 import { signPayload } from "./signing";
 import { forensicInput, latestVerifications } from "@/lib/forensics/service";
 import { extractCandidate, manualLines, readProfile, type CandidateProfile, type Sourced } from "@/lib/ingest/extract";
+import type { RepoRelation } from "@/lib/claims";
 
 type DB = Awaited<ReturnType<typeof createClient>>;
 
@@ -45,13 +46,13 @@ export async function scoringInput(db: DB, applicationId: string, rubricVersionI
   const app = mustOne(await db.from("applications").select("id, candidate_id, document_id").eq("id", applicationId).single(), "application");
   const [cand, doc, assess, reports] = await Promise.all([
     db.from("candidates").select("profile").eq("id", app.candidate_id).single(),
-    app.document_id ? db.from("candidate_documents").select("status, page_texts").eq("id", app.document_id).single() : Promise.resolve({ data: null, error: null }),
+    app.document_id ? db.from("candidate_documents").select("status, page_texts, diagnostics").eq("id", app.document_id).single() : Promise.resolve({ data: null, error: null }),
     db.from("criterion_assessments").select("criterion_id, points, note, assessed_by, assessed_at")
       .eq("application_id", applicationId).eq("rubric_version_id", rubricVersionId).order("assessed_at", { ascending: false }),
     latestVerifications(db, app.candidate_id),
   ]);
   const profile = readProfile(mustOne(cand, "candidate").profile);
-  const d = must(doc, "document") as { status: string; page_texts: string[] | null } | null;
+  const d = must(doc, "document") as { status: string; page_texts: string[] | null; diagnostics: Diagnostic[] | null } | null;
   const pages = Array.isArray(d?.page_texts) ? d.page_texts : [];
   const assessments: NonNullable<ScoringInput["assessments"]> = {};
   for (const a of must(assess, "assessments") ?? []) {
@@ -62,9 +63,10 @@ export async function scoringInput(db: DB, applicationId: string, rubricVersionI
     extraction: pages.length ? extractionLevel(pages) : "none",
     statedSkills: profile.skills,
     manualLines: manualLines(profile),
-    ...forensicInput(reports, profile.repos),
+    ...forensicInput(reports, profile),
     repos: profile.repos,
     assessments,
+    unreliablePages: unreliablePages(d?.diagnostics),
   };
 }
 
@@ -118,6 +120,9 @@ export function mergeProfile(old: CandidateProfile, fresh: CandidateProfile): Ca
     certifications: keepManual(old.certifications, fresh.certifications),
     publications: keepManual(old.publications, fresh.publications),
     links: keepManual(old.links, fresh.links),
+    // A recruiter's correction of a repository's relationship survives a new resume.
+    repoLinks: [...fresh.repoLinks.map((l) => old.repoLinks.find((o) => o.source === "manual" && o.url === l.url) ?? l),
+      ...old.repoLinks.filter((o) => o.source === "manual" && !fresh.repoLinks.some((l) => l.url === o.url))],
   };
 }
 
@@ -127,11 +132,15 @@ export function mergeProfile(old: CandidateProfile, fresh: CandidateProfile): Ca
  * create the candidate (deduplicated within the organization), file the application and evaluate it.
  * Extraction problems never become low scores: the document is marked for review instead.
  */
-export async function processDocument(db: DB, actorId: string, orgId: string, docId: string): Promise<ProcessOutcome> {
+export async function processDocument(db: DB, actorId: string, orgId: string, docId: string, opts: { evaluate?: boolean } = {}): Promise<ProcessOutcome> {
   const doc = must(await db.from("candidate_documents").select("id, organization_id, vacancy_id, storage_path, file_name, size_bytes, sha256, status, updated_at")
     .eq("id", docId).eq("organization_id", orgId).maybeSingle(), "document");
   if (!doc) return { status: "failed", message: "Document not found." };
-  if (["parsed", "needs_review", "duplicate"].includes(doc.status)) return { status: doc.status as ProcessOutcome["status"], message: "Already processed." };
+  if (["parsed", "needs_review", "duplicate"].includes(doc.status)) {
+    // Already read (e.g. a resumed job): report the application it produced.
+    const a = await db.from("applications").select("id").eq("document_id", docId).maybeSingle();
+    return { status: doc.status as ProcessOutcome["status"], message: "Already processed.", applicationId: a.data?.id };
+  }
   if (doc.status === "processing" && Date.now() - new Date(doc.updated_at).getTime() < STALE_MS) return { status: "processing", message: "Already being processed." };
 
   // Claim the document so two requests never process it twice.
@@ -163,7 +172,7 @@ export async function processDocument(db: DB, actorId: string, orgId: string, do
       throw e;
     }
     const pages = parsed.pages.map((p) => p.slice(0, 20_000));
-    const fresh = extractCandidate(pages);
+    const fresh = extractCandidate(pages, { unreliablePages: unreliablePages(parsed.diagnostics) });
     const notes: Diagnostic[] = [...parsed.diagnostics];
 
     // ---- find or create the candidate (organization boundary)
@@ -218,7 +227,7 @@ export async function processDocument(db: DB, actorId: string, orgId: string, do
     }).eq("id", docId), "save extraction");
 
     let evalNote = "";
-    try {
+    if (opts.evaluate !== false) try {
       await evaluateApplication(db, actorId, applicationId);
     } catch (e) {
       // Extraction succeeded; the evaluation can be re-run later. Recorded, not swallowed.
@@ -261,7 +270,7 @@ export async function registerDocuments(db: DB, orgId: string, vacancyId: string
 export interface Correction { full_name: string; email: string; phone: string; skills: string[]; education: string[]; experience: string[]; repos?: string[] }
 
 /** Applies a recruiter's corrections (stored as manual entries) and re-evaluates the candidate's applications. */
-export async function applyCorrection(db: DB, userId: string, candidateId: string, p: Correction): Promise<{ error?: string }> {
+export async function applyCorrection(db: DB, userId: string, candidateId: string, p: Correction): Promise<{ error?: string; reposChanged?: boolean }> {
   const c = mustOne(await db.from("candidates").select("full_name, email, phone, profile").eq("id", candidateId).single(), "candidate");
   const old = readProfile(c.profile);
   const keep = (prev: Sourced[], lines: string[]): Sourced[] => lines.map((l) => prev.find((x) => x.value === l) ?? { value: l, source: "manual" as const });
@@ -274,7 +283,10 @@ export async function applyCorrection(db: DB, userId: string, candidateId: strin
     education: keep(old.education, p.education),
     experience: keep(old.experience, p.experience),
     repos: p.repos ?? old.repos,
+    // New links added by hand have no resume context: their relationship stays unclear until a recruiter sets it.
+    repoLinks: (p.repos ?? old.repos).map((u) => old.repoLinks.find((l) => l.url === u) ?? { url: u, relation: "unclear" as const, basis: "Added by a recruiter. Set how the candidate was involved.", source: "manual" as const }),
   };
+  const reposChanged = JSON.stringify(profile.repos) !== JSON.stringify(old.repos);
   const { data: updated, error } = await db.from("candidates").update({
     full_name: p.full_name, email: p.email || null, phone: p.phone || null, profile,
     corrected_at: new Date().toISOString(), corrected_by: userId,
@@ -284,5 +296,17 @@ export async function applyCorrection(db: DB, userId: string, candidateId: strin
   if (!updated?.length) return { error: "You don't have permission to do that." }; // RLS filtered the row out
   const apps = must(await db.from("applications").select("id").eq("candidate_id", candidateId), "applications") ?? [];
   for (const a of apps) await evaluateApplication(db, userId, a.id);
+  return { reposChanged };
+}
+
+/** A recruiter states how the candidate relates to a repository. Recorded as a manual entry. */
+export async function setRepoRelation(db: DB, candidateId: string, url: string, relation: RepoRelation): Promise<{ error?: string }> {
+  const c = mustOne(await db.from("candidates").select("profile").eq("id", candidateId).single(), "candidate");
+  const old = readProfile(c.profile);
+  if (!old.repos.some((r) => r.toLowerCase() === url.toLowerCase())) return { error: "This repository is not listed for the candidate." };
+  const repoLinks = [...old.repoLinks.filter((l) => l.url.toLowerCase() !== url.toLowerCase()), { url, relation, basis: "Set by a recruiter.", source: "manual" as const }];
+  const { data, error } = await db.from("candidates").update({ profile: { ...old, repoLinks } }).eq("id", candidateId).select("id");
+  if (error) throw error;
+  if (!data?.length) return { error: "You don't have permission to do that." };
   return {};
 }

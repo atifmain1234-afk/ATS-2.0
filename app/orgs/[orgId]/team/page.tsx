@@ -43,24 +43,24 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
   return (
     <div className="space-y-6">
       <section className="panel p-5" aria-labelledby="members">
-        <h2 id="members" className="text-sm font-semibold text-white">Members ({members?.length ?? 0})</h2>
-        <ul className="mt-3 divide-y divide-ink-800">
+        <h2 id="members" className="text-sm font-semibold text-fg">Members ({members?.length ?? 0})</h2>
+        <ul className="mt-3 divide-y divide-line">
           {((members ?? []) as Member[]).map((m) => {
             const mRole = isRole(m.role) ? m.role : ("viewer" as Role);
             const self = m.user_id === user.id;
             const controls = memberControls(role, mRole, self, ownerCount);
             return (
               <li key={m.user_id} className="flex flex-wrap items-center gap-3 py-3 text-sm">
-                <span className="min-w-0 flex-1 truncate text-neutral-100">{m.email ?? "Unknown email"}{self && <span className="ml-2 text-xs text-neutral-500">(you)</span>}</span>
+                <span className="min-w-0 flex-1 truncate text-fg">{m.email ?? "Unknown email"}{self && <span className="ml-2 text-xs text-subtle">(you)</span>}</span>
                 {controls.roleOptions.length > 0 ? (
                   <ActionForm action={changeMemberRole.bind(null, orgId, m.user_id)} inline className="flex items-center gap-2">
-                    <select name="role" defaultValue={mRole} aria-label={`Role for ${m.email ?? "member"}`} className="rounded-lg border border-ink-600 bg-ink-950 px-2 py-1.5 text-sm text-white">
+                    <select name="role" defaultValue={mRole} aria-label={`Role for ${m.email ?? "member"}`} className="rounded-lg border border-line-strong bg-surface px-2 py-1.5 text-sm text-fg">
                       {[mRole, ...controls.roleOptions].map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}{r === mRole ? " (current)" : ""}</option>)}
                     </select>
                     <Submit>Change role</Submit>
                   </ActionForm>
-                ) : <span className="rounded-md border border-ink-600 px-2 py-0.5 text-xs text-neutral-300">{ROLE_LABEL[mRole]}</span>}
-                {controls.note && <span className="basis-full text-xs text-neutral-500">{controls.note}</span>}
+                ) : <span className="rounded-md border border-line-strong px-2 py-0.5 text-xs text-fg-2">{ROLE_LABEL[mRole]}</span>}
+                {controls.note && <span className="basis-full text-xs text-subtle">{controls.note}</span>}
                 {controls.removable && (
                   <ActionForm action={removeMember.bind(null, orgId, m.user_id)} inline>
                     <Submit variant="danger">{self ? "Leave" : "Remove"}</Submit>
@@ -74,13 +74,13 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
 
       {invitable.length > 0 && (
         <section className="panel p-5" aria-labelledby="invite">
-          <h2 id="invite" className="text-sm font-semibold text-white">Invite a colleague</h2>
-          <p className="mt-1 text-xs text-neutral-500">Creates a single-use link. Share it privately. Only a hash of the token is stored, so the link is shown once.</p>
+          <h2 id="invite" className="text-sm font-semibold text-fg">Invite a colleague</h2>
+          <p className="mt-1 text-xs text-subtle">Creates a single-use link. Share it privately. Only a hash of the token is stored, so the link is shown once.</p>
           <div className="mt-4">
             <ActionForm action={createInvite.bind(null, orgId)}>
               <div className="grid gap-3 sm:grid-cols-3">
-                <label className="grid gap-1 text-xs text-neutral-400">Role
-                  <select name="role" defaultValue={invitable.includes("recruiter") ? "recruiter" : invitable[0]} className="rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-white">
+                <label className="grid gap-1 text-xs text-muted">Role
+                  <select name="role" defaultValue={invitable.includes("recruiter") ? "recruiter" : invitable[0]} className="rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg">
                     {invitable.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
                   </select>
                 </label>
@@ -91,13 +91,13 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
             </ActionForm>
           </div>
           {invites.length > 0 && (
-            <ul className="mt-5 divide-y divide-ink-800 text-sm">
+            <ul className="mt-5 divide-y divide-line text-sm">
               {invites.map((i) => {
                 const status = i.status;
                 return (
                   <li key={i.id} className="flex flex-wrap items-center gap-3 py-2.5">
-                    <span className="flex-1 text-neutral-300">{ROLE_LABEL[isRole(i.role) ? i.role : "viewer"]}{i.email ? ` · ${i.email}` : " · anyone with the link"}</span>
-                    <span className={`text-xs ${status === "open" ? "text-ok" : "text-neutral-500"}`}>{status === "open" ? `expires ${new Date(i.expires_at).toLocaleDateString()}` : status}</span>
+                    <span className="flex-1 text-fg-2">{ROLE_LABEL[isRole(i.role) ? i.role : "viewer"]}{i.email ? ` · ${i.email}` : " · anyone with the link"}</span>
+                    <span className={`text-xs ${status === "open" ? "text-ok" : "text-subtle"}`}>{status === "open" ? `expires ${new Date(i.expires_at).toLocaleDateString()}` : status}</span>
                     {status === "open" && <ActionForm action={revokeInvite.bind(null, orgId, i.id)} inline><Submit variant="danger">Revoke</Submit></ActionForm>}
                   </li>
                 );
@@ -109,7 +109,7 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
 
       {can(role, "org.rename") && (
         <section className="panel p-5" aria-labelledby="settings">
-          <h2 id="settings" className="text-sm font-semibold text-white">Settings</h2>
+          <h2 id="settings" className="text-sm font-semibold text-fg">Settings</h2>
           <div className="mt-3 max-w-md">
             <ActionForm action={renameOrganization.bind(null, orgId)}>
               <Field label="Organization name" name="name" defaultValue={org.name} required minLength={2} maxLength={80} />
@@ -122,7 +122,7 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
       {can(role, "org.delete") && (
         <section className="panel border-bad/40 p-5" aria-labelledby="danger">
           <h2 id="danger" className="text-sm font-semibold text-bad">Delete organization</h2>
-          <p className="mt-1 text-xs text-neutral-400">Removes the organization and every membership and invitation in it. This cannot be undone.</p>
+          <p className="mt-1 text-xs text-muted">Removes the organization and every membership and invitation in it. This cannot be undone.</p>
           <div className="mt-3 max-w-md">
             <ActionForm action={deleteOrganization.bind(null, orgId)}>
               <Field label={`Type "${org.name}" to confirm`} name="confirm" required autoComplete="off" />

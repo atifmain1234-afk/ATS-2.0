@@ -45,7 +45,7 @@ export async function parsePdfBytes(bytes: Uint8Array): Promise<ParsedPdf> {
     for (let p = 1; p <= count; p++) {
       const page = await doc.getPage(p);
       const content = await page.getTextContent();
-      const l = layoutPage(content.items.filter((i): i is { str: string; transform: number[] } & typeof i => "str" in i));
+      const l = layoutPage(content.items.filter((i): i is { str: string; transform: number[]; width: number } & typeof i => "str" in i));
       pages.push(l.text);
       diagnostics.push(...pageDiagnostics(p, l));
       page.cleanup();

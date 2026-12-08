@@ -91,20 +91,20 @@ export default function Uploader({ orgId, vacancyId }: { orgId: string; vacancyI
   const toneCls = { info: "text-info", ok: "text-ok", warn: "text-warn", bad: "text-bad" } as const;
   return (
     <section className="panel p-5" aria-labelledby="upload">
-      <h2 id="upload" className="text-sm font-semibold text-white">Upload resumes</h2>
-      <p className="mt-1 text-xs text-neutral-500">PDF only, up to 5 MB each and {MAX_FILES} per batch. Files go straight to private storage for this organization. Text is extracted on the server with page references; scanned pages are flagged for manual review and never lower a score. Use synthetic or consented test resumes only until production sign-up hardening is complete.</p>
+      <h2 id="upload" className="text-sm font-semibold text-fg">Upload resumes</h2>
+      <p className="mt-1 text-xs text-subtle">PDF only, up to 5 MB each and {MAX_FILES} per batch. Files go straight to private storage for this organization. Text is extracted on the server with page references; scanned pages are flagged for manual review and never lower a score. Use synthetic or consented test resumes only until production sign-up hardening is complete.</p>
       <label className={`btn mt-3 ${busy ? "pointer-events-none opacity-50" : "cursor-pointer"}`}>
         <Upload size={15} />{busy ? "Working…" : "Choose PDF files"}
         <input ref={input} type="file" accept="application/pdf,.pdf" multiple className="sr-only" disabled={busy}
           onChange={(e) => run([...(e.currentTarget.files ?? [])])} />
       </label>
       {rows.length > 0 && (
-        <ul className="mt-4 divide-y divide-ink-800 text-sm" aria-live="polite">
+        <ul className="mt-4 divide-y divide-line text-sm" aria-live="polite">
           {rows.map((r) => (
             <li key={r.key} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2">
-              <span className="min-w-0 flex-1 truncate text-neutral-200">{r.name}</span>
+              <span className="min-w-0 flex-1 truncate text-fg">{r.name}</span>
               <span className={`text-xs font-medium ${toneCls[r.tone]}`}>{r.state}</span>
-              {r.message && <span className="basis-full text-xs text-neutral-500">{r.message}</span>}
+              {r.message && <span className="basis-full text-xs text-subtle">{r.message}</span>}
             </li>
           ))}
         </ul>

@@ -1,13 +1,15 @@
 import Link from "next/link";
-import { ShieldCheck } from "lucide-react";
+import { Logo } from "@/components/brand/Logo";
 
-export function AuthShell({ title, children }: { title: string; children: React.ReactNode }) {
+export function AuthShell({ title, description, children, footer }: { title: string; description?: string; children: React.ReactNode; footer?: React.ReactNode }) {
   return (
-    <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-10">
-      <Link href="/" className="mb-6 flex items-center gap-2 text-sm text-neutral-400 hover:text-white"><ShieldCheck size={18} /> ATS 2.0 · back to the public demo</Link>
-      <div className="panel p-6">
-        <h1 className="text-xl font-semibold text-white">{title}</h1>
-        <div className="mt-4">{children}</div>
+    <main className="flex min-h-screen flex-col px-4 py-8">
+      <div className="mx-auto w-full max-w-[400px]"><Logo /></div>
+      <div className="mx-auto mt-16 w-full max-w-[400px] sm:mt-24">
+        <h1 className="text-xl font-semibold tracking-[-0.01em] text-fg">{title}</h1>
+        {description && <p className="mt-1.5 text-sm text-muted">{description}</p>}
+        <div className="panel mt-6 p-6">{children}</div>
+        {footer && <div className="mt-5 text-sm text-muted">{footer}</div>}
       </div>
     </main>
   );
@@ -15,10 +17,14 @@ export function AuthShell({ title, children }: { title: string; children: React.
 
 export function SetupNotice() {
   return (
-    <AuthShell title="Organization workspaces are not configured">
-      <p className="text-sm text-neutral-300">This deployment runs the public demo only. Sign-in and multi-user organizations need a Supabase project.</p>
-      <p className="mt-3 text-sm text-neutral-400">Set <code className="font-mono text-neutral-200">NEXT_PUBLIC_SUPABASE_URL</code> and <code className="font-mono text-neutral-200">NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code>, apply the migrations in <code className="font-mono">supabase/migrations</code>, and redeploy. See the README.</p>
-      <Link href="/" className="btn mt-5">Open the demo</Link>
+    <AuthShell title="Organization workspaces are not configured" description="This deployment runs the public demo only.">
+      <p className="text-sm text-fg-2">Sign-in needs a Supabase project. Set <code className="font-mono text-[13px]">NEXT_PUBLIC_SUPABASE_URL</code> and <code className="font-mono text-[13px]">NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code>, apply the migrations and redeploy. See the README.</p>
+      <Link href="/demo" className="btn mt-5">Open the demo</Link>
     </AuthShell>
   );
+}
+
+export function Notice({ tone = "info", children }: { tone?: "info" | "ok" | "warn"; children: React.ReactNode }) {
+  const c = tone === "ok" ? "border-ok/30 bg-ok/[0.06] text-ok" : tone === "warn" ? "border-warn/30 bg-warn/[0.06] text-warn" : "border-line bg-sunken text-fg-2";
+  return <div role="status" className={`mb-4 rounded-md border px-3 py-2.5 text-sm ${c}`}>{children}</div>;
 }

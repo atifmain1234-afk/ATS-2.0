@@ -48,21 +48,21 @@ export default async function Dashboard({ params }: { params: Promise<{ orgId: s
   return (
     <div className="space-y-6">
       <section className="grid gap-3 sm:grid-cols-4" aria-label="Workspace summary">
-        {stats.map((s) => <div key={s.label} className="panel p-4"><p className="label">{s.label}</p><p className="mt-1 font-mono text-2xl text-white">{s.value}</p></div>)}
+        {stats.map((s) => <div key={s.label} className="panel p-4"><p className="label">{s.label}</p><p className="mt-1 font-mono text-2xl text-fg">{s.value}</p></div>)}
       </section>
       {attention > 0 && <p className="rounded-lg border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">{attention} resume(s) need attention (review, retry or upload). Open the {v.vacancy} to see them.</p>}
 
       <section className="panel p-5" aria-labelledby="vacs">
-        <h2 id="vacs" className="text-sm font-semibold text-white">{v.vacancies}</h2>
-        {vacancies.length === 0 ? <p className="mt-2 text-sm text-neutral-500">None yet.{can(role, "vacancies.manage") ? ` Create the first ${v.vacancy} below.` : ""}</p> : (
-          <ul className="mt-3 divide-y divide-ink-800">
+        <h2 id="vacs" className="text-sm font-semibold text-fg">{v.vacancies}</h2>
+        {vacancies.length === 0 ? <p className="mt-2 text-sm text-subtle">None yet.{can(role, "vacancies.manage") ? ` Create the first ${v.vacancy} below.` : ""}</p> : (
+          <ul className="mt-3 divide-y divide-line">
             {vacancies.map((x) => {
               const n = byVac.get(x.id) ?? { total: 0, decided: 0 };
               return (
                 <li key={x.id} className="flex flex-wrap items-center gap-3 py-3 text-sm">
-                  <Link href={`/orgs/${orgId}/vacancies/${x.id}`} className="min-w-0 flex-1 truncate font-medium text-white hover:underline">{x.title}</Link>
-                  {x.status === "archived" && <span className="rounded-md border border-ink-600 px-2 py-0.5 text-xs text-neutral-400">Archived</span>}
-                  <span className="text-xs text-neutral-400">{n.total} candidate(s) · {n.decided} with a decision</span>
+                  <Link href={`/orgs/${orgId}/vacancies/${x.id}`} className="min-w-0 flex-1 truncate font-medium text-fg hover:underline">{x.title}</Link>
+                  {x.status === "archived" && <span className="rounded-md border border-line-strong px-2 py-0.5 text-xs text-muted">Archived</span>}
+                  <span className="text-xs text-muted">{n.total} candidate(s) · {n.decided} with a decision</span>
                 </li>
               );
             })}
@@ -72,20 +72,20 @@ export default async function Dashboard({ params }: { params: Promise<{ orgId: s
 
       {can(role, "vacancies.manage") && (
         <section className="panel p-5" aria-labelledby="newvac">
-          <h2 id="newvac" className="text-sm font-semibold text-white">{v.newVacancy}</h2>
-          <p className="mt-1 text-xs text-neutral-500">Starts with a 100-point rubric preset. If the description names skills, they become the required and preferred skills. You can edit the rubric afterwards; every change is saved as a new version.</p>
+          <h2 id="newvac" className="text-sm font-semibold text-fg">{v.newVacancy}</h2>
+          <p className="mt-1 text-xs text-subtle">Starts with a 100-point rubric preset. If the description names skills, they become the required and preferred skills. You can edit the rubric afterwards; every change is saved as a new version.</p>
           <div className="mt-4">
             <ActionForm action={createVacancy.bind(null, orgId)}>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Title" name="title" required minLength={2} maxLength={120} placeholder={org.data?.template === "campus" ? "Placement drive: Software Engineer" : "Backend Engineer"} />
-                <label className="grid gap-1 text-xs text-neutral-400">Rubric preset
-                  <select name="preset" defaultValue={presetsFor(org.data?.template === "campus" ? "campus" : "corporate")[0]} className="rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-white">
+                <label className="grid gap-1 text-xs text-muted">Rubric preset
+                  <select name="preset" defaultValue={presetsFor(org.data?.template === "campus" ? "campus" : "corporate")[0]} className="rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg">
                     {presetsFor(org.data?.template === "campus" ? "campus" : "corporate").map((p) => <option key={p} value={p}>{PRESET_LABELS[p]}</option>)}
                   </select>
                 </label>
               </div>
-              <label className="grid gap-1 text-xs text-neutral-400">Description (optional)
-                <textarea name="description" rows={5} maxLength={20000} placeholder={"Requirements: React, Node.js, SQL\nNice to have: Docker"} className="rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-white" />
+              <label className="grid gap-1 text-xs text-muted">Description (optional)
+                <textarea name="description" rows={5} maxLength={20000} placeholder={"Requirements: React, Node.js, SQL\nNice to have: Docker"} className="rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg" />
               </label>
               <Submit variant="primary">Create {v.vacancy}</Submit>
             </ActionForm>

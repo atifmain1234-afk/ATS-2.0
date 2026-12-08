@@ -23,13 +23,13 @@ export default function RubricEditor({ initial, skills, presets, readOnly }: { i
     setR({ ...r, items: [...r.items, { id, label, max: 0, assess: "human" }] });
     setNewLabel("");
   };
-  const input = "rounded-lg border border-ink-600 bg-ink-950 px-2 py-1.5 text-sm text-white";
+  const input = "rounded-lg border border-line-strong bg-surface px-2 py-1.5 text-sm text-fg";
 
   return (
     <div className="grid gap-4">
       <input type="hidden" name="rubric" value={JSON.stringify(r)} />
       {!readOnly && (
-        <label className="grid max-w-sm gap-1 text-xs text-neutral-400">Start from a preset (replaces the criteria below)
+        <label className="grid max-w-sm gap-1 text-xs text-muted">Start from a preset (replaces the criteria below)
           <select className={input} value="" onChange={(e) => e.target.value && setR({ ...presetRubric(e.target.value as PresetId), title: r.title })}>
             <option value="">Choose a preset…</option>
             {presets.map((p) => <option key={p} value={p}>{PRESET_LABELS[p]}</option>)}
@@ -39,12 +39,12 @@ export default function RubricEditor({ initial, skills, presets, readOnly }: { i
       <fieldset className="grid gap-2" disabled={readOnly}>
         <legend className="label mb-1">Criteria (weights must total exactly 100)</legend>
         {r.items.map((i) => (
-          <div key={i.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-ink-700 px-3 py-2">
+          <div key={i.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2">
             <input aria-label="Criterion name" className={`${input} min-w-0 flex-1`} value={i.label} maxLength={80} onChange={(e) => setItem(i.id, { label: e.target.value })} />
-            <span className="text-xs text-neutral-500">{i.assess === "human" || !AUTO_CRITERIA.has(i.id) ? "scored by a reviewer" : "scored from evidence"}</span>
+            <span className="text-xs text-subtle">{i.assess === "human" || !AUTO_CRITERIA.has(i.id) ? "scored by a reviewer" : "scored from evidence"}</span>
             <input aria-label={`Weight for ${i.label}`} type="number" min={0} max={100} step={1} className={`${input} w-20 font-mono`} value={i.max}
               onChange={(e) => setItem(i.id, { max: Math.max(0, Math.min(100, Math.floor(Number(e.target.value) || 0))) })} />
-            {!readOnly && r.items.length > 1 && <button type="button" className="text-xs text-neutral-400 hover:text-bad" onClick={() => setR({ ...r, items: r.items.filter((x) => x.id !== i.id) })}>Remove</button>}
+            {!readOnly && r.items.length > 1 && <button type="button" className="text-xs text-muted hover:text-bad" onClick={() => setR({ ...r, items: r.items.filter((x) => x.id !== i.id) })}>Remove</button>}
           </div>
         ))}
         {!readOnly && r.items.length < 12 && (
@@ -57,12 +57,12 @@ export default function RubricEditor({ initial, skills, presets, readOnly }: { i
       </fieldset>
       <div className="grid gap-3 sm:grid-cols-2">
         {(["required", "preferred"] as const).map((k) => (
-          <div key={k} className="rounded-lg border border-ink-700 p-3">
+          <div key={k} className="rounded-lg border border-line p-3">
             <p className="label mb-2">{k === "required" ? "Required skills" : "Preferred skills"}</p>
             <div className="flex flex-wrap gap-1.5">
-              {r[k].map((s) => readOnly ? <span key={s} className="rounded-md border border-ink-600 px-2 py-0.5 text-xs text-neutral-200">{s}</span> :
-                <button type="button" key={s} onClick={() => removeSkill(k, s)} aria-label={`Remove ${s}`} className="rounded-md border border-ink-600 px-2 py-0.5 text-xs text-neutral-200 hover:border-bad hover:text-bad">{s} ×</button>)}
-              {r[k].length === 0 && <span className="text-xs text-neutral-500">None</span>}
+              {r[k].map((s) => readOnly ? <span key={s} className="rounded-md border border-line-strong px-2 py-0.5 text-xs text-fg">{s}</span> :
+                <button type="button" key={s} onClick={() => removeSkill(k, s)} aria-label={`Remove ${s}`} className="rounded-md border border-line-strong px-2 py-0.5 text-xs text-fg hover:border-bad hover:text-bad">{s} ×</button>)}
+              {r[k].length === 0 && <span className="text-xs text-subtle">None</span>}
             </div>
             {!readOnly && (
               <select aria-label={`Add ${k} skill`} className={`${input} mt-2 w-full`} value="" onChange={(e) => addSkill(k, e.target.value)}>
@@ -73,7 +73,7 @@ export default function RubricEditor({ initial, skills, presets, readOnly }: { i
           </div>
         ))}
       </div>
-      <p className="text-xs text-neutral-500">Skills are limited to ones the engine can detect in resumes, so a missing match always means “not found”, never “not understood”.</p>
+      <p className="text-xs text-subtle">Skills are limited to ones the engine can detect in resumes, so a missing match always means “not found”, never “not understood”.</p>
     </div>
   );
 }

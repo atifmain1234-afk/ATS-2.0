@@ -1,7 +1,30 @@
 import type { ClaimAudit, ClaimStatus, Excerpt, RepoSnapshot } from "./types";
 import { evidencedSkills } from "./skills";
+import { fileKind } from "./github";
+import type { RepoRelation } from "./claims";
 
-export type Snap = RepoSnapshot & { commits?: number | null; commitSha?: string };
+/**
+ * Claim-specific static verification of resume claims against ONE repository snapshot.
+ *
+ * Rules (ATS-001, ATS-010, ATS-011, ATS-012):
+ * - Each claim is decomposed into specific technical aspects (e.g. "precision/recall evaluation", "data
+ *   cleaning with pandas"). An aspect is Supported only by aspect-specific implementation code; dependency
+ *   declarations, imports, file names, documentation mentions and keyword occurrences are never enough.
+ * - Generic library calls (a bare `.fit(`) can at most partly support a training claim, never anything else.
+ * - "Not Found" (shown as "Not detected") is used only when source files were actually inspected and the
+ *   repository tree is complete. With nothing meaningful inspected the result is "Unable to Verify".
+ * - Citations are validated against the snapshot (file in tree, excerpt present in the retrieved content), and
+ *   an excerpt used for one aspect is not reused for an unrelated aspect.
+ * - Findings describe what the REPOSITORY contains. They never establish who wrote it.
+ */
+
+export type Snap = RepoSnapshot & {
+  commits?: number | null;
+  commitSha?: string;
+  fork?: boolean;
+  parent?: string | null;
+  stars?: number;
+};
 
 const norm = (t: string) => t.toLowerCase().replace(/[-_.]+/g, " ").replace(/\s+/g, " ");
 /** Does the claim explicitly point at this repository (its name or URL)? Only then can it be contradicted by it. */
@@ -13,30 +36,57 @@ export function claimNamesRepo(claim: string, snap: Pick<Snap, "owner" | "repo">
 
 const repoUrlOf = (s: Snap) => `https://github.com/${s.owner}/${s.repo}`;
 
-interface Concept {
+export interface Aspect {
+  id: string;
   name: string;
   trigger: RegExp;
-  deps: string[];
-  code: RegExp[];
-  path: RegExp[];
-  /** True when the mere presence of a matching file (Dockerfile, workflow, test file) is itself implementation. */
+  /** Aspect-specific implementation patterns (tested on code lines, never on import or comment lines). */
+  code?: RegExp[];
+  /** Patterns that show only generic library use: at most partial support. */
+  generic?: RegExp[];
+  deps?: string[];
+  path?: RegExp[];
+  /** The presence of a matching build file is itself the implementation (Dockerfile, CI workflow). */
   pathIsImpl?: boolean;
 }
 
-const CONCEPTS: Concept[] = [
-  { name: "authentication", trigger: /\b(auth|authentication|login|jwt|oauth|sign[- ]?in|session)\b/i, deps: ["jsonwebtoken", "passport", "bcrypt", "bcryptjs", "next-auth", "pyjwt", "authlib", "flask-login", "django"], code: [/jwt\.|bcrypt|passport\.|login_required|signIn\(/i], path: [/auth|login/i] },
-  { name: "real-time", trigger: /\b(real[- ]?time|websocket|socket\.io|live (chat|updates)|streaming)\b/i, deps: ["socket.io", "socket.io-client", "ws", "websockets", "flask-socketio"], code: [/WebSocket|io\(|socket\.on\(|\.emit\(/], path: [/socket|realtime|ws/i] },
-  { name: "database", trigger: /\b(database|sql|postgres(ql)?|mysql|mongo(db)?|crud|orm|schema|sqlite)\b/i, deps: ["pg", "mysql", "mysql2", "sqlite3", "mongoose", "mongodb", "prisma", "sqlalchemy", "psycopg2", "pymongo", "knex", "@supabase/supabase-js"], code: [/CREATE TABLE|SELECT .* FROM|mongoose\.model|Schema\(|db\.(session|query)/i], path: [/models?\/|schema|migrations?\/|\.sql$/i] },
-  { name: "containerization", pathIsImpl: true, trigger: /\b(docker|container(i[sz]ed)?|kubernetes|k8s)\b/i, deps: [], code: [/^FROM \w+/m], path: [/(^|\/)Dockerfile$/, /docker-compose/, /k8s|kubernetes/] },
-  { name: "CI/CD", pathIsImpl: true, trigger: /\b(ci\/?cd|github actions|pipeline|continuous (integration|deployment))\b/i, deps: [], code: [], path: [/\.github\/workflows\//, /\.gitlab-ci/, /Jenkinsfile/] },
-  { name: "testing", pathIsImpl: true, trigger: /\b(unit tests?|test(s|ing)?|coverage|tdd|pytest|jest)\b/i, deps: ["jest", "vitest", "mocha", "pytest", "cypress", "playwright", "unittest2"], code: [/\b(describe|it|test)\(|def test_|assert /], path: [/\.(test|spec)\.|(^|\/)(tests?|__tests__)\/|test_.*\.py$/] },
-  { name: "REST API", trigger: /\b(rest(ful)?|api|endpoints?|backend|microservices?)\b/i, deps: ["express", "fastapi", "flask", "fastify", "koa", "@nestjs/core"], code: [/app\.(get|post|put|delete|patch)\(|@(app|router)\.(get|post)|export (async )?function (GET|POST)|router\./], path: [/(^|\/)(api|routes?|controllers?)\//] },
-  { name: "machine learning", trigger: /\b(machine learning|ml model|predict(ion|ive)?|classif(y|ier|ication)|neural|deep learning|trained?|nlp|model accuracy)\b/i, deps: ["scikit-learn", "sklearn", "torch", "tensorflow", "keras", "xgboost", "transformers", "lightgbm"], code: [/\.fit\(|\.predict\(|train_test_split|nn\.Module|model\.compile/], path: [/model|train|notebook|\.ipynb$/i] },
-  { name: "LLM integration", trigger: /\b(llm|gpt|chatgpt|openai|gemini|claude|langchain|rag|chatbot|generative)\b/i, deps: ["openai", "langchain", "@google/generative-ai", "@anthropic-ai/sdk", "google-generativeai", "anthropic", "llama-index"], code: [/openai|generativeai|anthropic|chat\.completions|embeddings/i], path: [/prompt|llm|chain/i] },
-  { name: "data visualization", trigger: /\b(dashboard|chart|visuali[sz]ation|plot|analytics)\b/i, deps: ["chart.js", "recharts", "d3", "plotly", "matplotlib", "seaborn", "streamlit", "react-chartjs-2", "echarts"], code: [/plt\.|Chart\(|<LineChart|<BarChart|px\./], path: [/dashboard|chart/i] },
-  { name: "payments", trigger: /\b(payments?|stripe|razorpay|checkout)\b/i, deps: ["stripe", "razorpay", "paypal"], code: [/stripe\.|razorpay/i], path: [/payment|checkout/i] },
-  { name: "deployment", pathIsImpl: true, trigger: /\b(deploy(ed|ment)?|hosted|production|live)\b/i, deps: [], code: [], path: [/vercel\.json|netlify\.toml|Procfile|fly\.toml|render\.yaml|Dockerfile/] },
-  { name: "responsive UI", trigger: /\b(responsive|ui|frontend|front-end|interface|components?)\b/i, deps: ["react", "vue", "svelte", "@angular/core", "tailwindcss", "bootstrap", "next"], code: [/useState\(|<div|className=/], path: [/components?\/|\.(tsx|jsx|vue|svelte|html|css)$/] },
+export const ASPECTS: Aspect[] = [
+  { id: "nn_training", name: "neural network training", trigger: /\b(neural net(work)?s?|cnn|rnn|lstm|gru|deep learning|convolutional|transformer model|fine[- ]tun(ed|ing))\b/i,
+    code: [/nn\.(Module|Conv\dd|Linear|LSTM)|torch\.optim\.|\.backward\(\)|keras\.(Sequential|layers\.)|layers\.(Dense|Conv2D|LSTM)\(|model\.compile\(|Trainer\(/], deps: ["torch", "tensorflow", "keras", "pytorch-lightning"] },
+  { id: "ml_training", name: "model training", trigger: /\b(train(ed|ing)?|fit(ted)?|built|developed)\b[^.]{0,60}\b(model|classifier|regressor|random forest|xgboost|svm|logistic regression|predict\w*)\b|\b(machine learning|ml model|classifier|regression model|churn model)\b/i,
+    code: [/RandomForest\w*\(|LogisticRegression\(|XGB\w*\(|GradientBoosting\w*\(|SVC\(|KNeighbors\w*\(|DecisionTree\w*\(|LinearRegression\(|lgb\.train\(|xgb\.train\(/], generic: [/\.fit\(/, /train_test_split\(/], deps: ["scikit-learn", "sklearn", "xgboost", "lightgbm", "catboost"] },
+  { id: "model_eval", name: "model evaluation (precision, recall, accuracy)", trigger: /\b(precision|recall|f1|accuracy|confusion matrix|roc|auc|evaluat(ed|ion)\b[^.]{0,30}\b(model|classifier|metrics))\b/i,
+    code: [/precision_score\(|recall_score\(|f1_score\(|classification_report\(|confusion_matrix\(|roc_auc_score\(|accuracy_score\(|precision_recall\w*\(|torchmetrics\.\w+\(/] },
+  { id: "data_cleaning", name: "data cleaning", trigger: /\b(clean(ed|ing|ses)?|preprocess(ed|ing)?|wrangl\w*|missing values|deduplicat\w*|imput(ed|ation))\b/i,
+    code: [/\.dropna\(|\.fillna\(|\.drop_duplicates\(|pd\.to_numeric\(|\.astype\(|\.isnull\(\)|\.isna\(\)|\.str\.(strip|lower|replace)\(|SimpleImputer\(/], deps: ["pandas", "polars"] },
+  { id: "data_analysis", name: "data analysis", trigger: /\b(data analysis|analy[sz](ed|is|ing)|eda|exploratory|aggregat\w*|insights?)\b/i,
+    code: [/\.groupby\(|\.describe\(\)|\.value_counts\(|\.pivot_table\(|\.agg\(|\.corr\(|GROUP BY/i], deps: ["pandas", "numpy", "polars"] },
+  { id: "reporting", name: "report generation", trigger: /\b(reports?|reporting|summar(y|ies) (report|table)s?|export(ed|s)? (to )?(csv|pdf|excel))\b/i,
+    code: [/\.to_csv\(|\.to_excel\(|\.to_html\(|\.to_markdown\(|savefig\(|SimpleDocTemplate\(|canvas\.Canvas\(|render_template\(\s*["'][^"']*report/i] },
+  { id: "visualization", name: "data visualisation", trigger: /\b(dashboards?|charts?|visuali[sz](ation|ed|e)|plots?|graphs?)\b/i,
+    code: [/plt\.(plot|bar|hist|scatter|show|figure)\(|sns\.\w+\(|px\.\w+\(|go\.Figure\(|<(LineChart|BarChart|PieChart|ResponsiveContainer)\b|new Chart\(|st\.(line_chart|bar_chart|plotly_chart)\(/], deps: ["matplotlib", "seaborn", "plotly", "recharts", "chart.js", "streamlit"] },
+  { id: "sql", name: "SQL database integration", trigger: /\b(sql|postgres(ql)?|mysql|sqlite|relational database|database)\b/i,
+    code: [/\bCREATE TABLE\b|\bSELECT\s+[\w*,\s.()]+\s+FROM\b|\bINSERT INTO\b|sqlite3\.connect\(|create_engine\(|psycopg2?\.connect\(|mysql\.connector\.connect\(|new Pool\(|\.query\(\s*[`"']\s*(SELECT|INSERT|UPDATE)|prisma\.\w+\.(find|create|update)/i], deps: ["psycopg2", "psycopg2-binary", "sqlalchemy", "pg", "mysql2", "sqlite3", "prisma", "@prisma/client", "knex", "mysql-connector-python"], path: [/\.sql$/i, /(^|\/)migrations?\//i] },
+  { id: "nosql", name: "MongoDB integration", trigger: /\bmongo(db|ose)?\b/i, code: [/mongoose\.(model|connect)\(|new Schema\(|MongoClient\(|pymongo\.MongoClient/], deps: ["mongoose", "mongodb", "pymongo"] },
+  { id: "nlp", name: "NLP inference", trigger: /\b(nlp|natural language|sentiment|text classification|named entit\w+|ner|bert|tokeni[sz]\w*|spacy|nltk|hugging ?face)\b/i,
+    code: [/pipeline\(\s*["'](sentiment|text-classification|ner|summari[sz]ation|question-answering|zero-shot|token-classification)/, /AutoTokenizer\.from_pretrained\(|AutoModel\w*\.from_pretrained\(|spacy\.load\(|nltk\.(word_tokenize|pos_tag)\(|SentimentIntensityAnalyzer\(|TfidfVectorizer\(|CountVectorizer\(/], deps: ["transformers", "spacy", "nltk", "textblob", "vadersentiment"] },
+  { id: "llm", name: "LLM integration", trigger: /\b(llm|gpt|chatgpt|openai|gemini|claude|langchain|rag|chatbot|generative ai)\b/i,
+    code: [/chat\.completions\.create\(|generateContent\(|messages\.create\(|ChatOpenAI\(|genai\.GenerativeModel\(|new OpenAI\(|RetrievalQA|VectorStore/], deps: ["openai", "langchain", "@google/generative-ai", "@anthropic-ai/sdk", "google-generativeai", "anthropic", "llama-index"] },
+  { id: "rest_api", name: "REST API", trigger: /\b(rest(ful)?|api|apis|endpoints?|backend)\b/i,
+    code: [/\bapp\.(get|post|put|delete|patch)\(\s*["'`]\//, /@(app|router|bp)\.(get|post|put|delete|route)\(/, /export (async )?function (GET|POST|PUT|DELETE|PATCH)\b/, /@(RestController|GetMapping|PostMapping)\b/, /router\.(get|post|put|delete)\(\s*["'`]\//], deps: ["express", "fastapi", "flask", "fastify", "koa", "@nestjs/core", "django-rest-framework", "djangorestframework"], path: [/(^|\/)(api|routes?|controllers?)\//] },
+  { id: "auth", name: "authentication", trigger: /\b(auth\w*|login|jwt|oauth|sign[- ]?in|sessions?)\b/i,
+    code: [/jwt\.(sign|verify|encode|decode)\(|bcrypt\.(hash|compare|hashpw|checkpw)\(|passport\.(use|authenticate)\(|@login_required|signInWith\w+\(|createUserWithEmailAndPassword\(|NextAuth\(|OAuth2PasswordBearer\(/], deps: ["jsonwebtoken", "bcrypt", "bcryptjs", "passport", "next-auth", "pyjwt", "flask-login", "authlib", "firebase"] },
+  { id: "realtime", name: "real-time messaging", trigger: /\b(real[- ]?time|websockets?|socket\.io|live (chat|updates))\b/i,
+    code: [/new WebSocket\(|io\.on\(\s*["']connection|socket\.on\(|socketio\.on\(|@socketio\.on\(|\.emit\(\s*["']/], deps: ["socket.io", "ws", "websockets", "flask-socketio"] },
+  { id: "docker", name: "Docker containerisation", trigger: /\b(docker\w*|containeri[sz]\w+|containers?)\b/i, path: [/(^|\/)(Dockerfile|Containerfile)$/, /(^|\/)(docker-)?compose\.ya?ml$/], pathIsImpl: true },
+  { id: "kubernetes", name: "Kubernetes deployment", trigger: /\b(kubernetes|k8s|helm)\b/i, path: [/(^|\/)(k8s|kubernetes|helm|charts)\//, /deployment\.ya?ml$/], pathIsImpl: true },
+  { id: "ci", name: "CI/CD pipeline", trigger: /\b(ci\/?cd|github actions|continuous (integration|deployment)|ci pipeline)\b/i, path: [/\.github\/workflows\//, /\.gitlab-ci\.ya?ml$/, /Jenkinsfile$/], pathIsImpl: true },
+  { id: "deployment", name: "cloud deployment configuration", trigger: /\b(deploy(ed|ment|ing)?|hosted|vercel|heroku|render|netlify|aws|gcp|azure|fly\.io)\b/i, path: [/(^|\/)(vercel\.json|netlify\.toml|Procfile|fly\.toml|render\.ya?ml|app\.ya?ml|serverless\.ya?ml)$/], pathIsImpl: true },
+  { id: "testing", name: "automated tests", trigger: /\b(unit tests?|tests?|testing|test coverage|tdd|pytest|jest|vitest)\b/i, path: [/\.(test|spec)\.[jt]sx?$/, /(^|\/)(tests?|__tests__)\/.+\.(py|[jt]sx?)$/, /(^|\/)test_\w+\.py$/], pathIsImpl: true },
+  { id: "scraping", name: "web scraping", trigger: /\b(scrap(ed|ing|er|es)|crawl(ed|er|ing)?)\b/i, code: [/BeautifulSoup\(|scrapy\.Spider|puppeteer\.launch\(|page\.goto\(|requests\.get\([^)]*\)\.text/], deps: ["beautifulsoup4", "bs4", "scrapy", "puppeteer", "selenium"] },
+  { id: "payments", name: "payments integration", trigger: /\b(payments?|stripe|razorpay|checkout)\b/i, code: [/stripe\.\w+\.create\(|new Stripe\(|razorpay\.\w+\.create\(|new Razorpay\(/], deps: ["stripe", "razorpay"] },
+  { id: "frontend", name: "frontend interface", trigger: /\b(react|frontend|front-end|user interface|ui|responsive|components?|web app)\b/i,
+    code: [/useState\(|useEffect\(|<template>|@Component\(|defineComponent\(|@media\s*\(/], generic: [/className=|<div\b/], deps: ["react", "vue", "svelte", "@angular/core", "next"] },
 ];
 
 /** Stack claims that conflict with what the repository demonstrably uses. */
@@ -48,19 +98,18 @@ const STACKS: { name: string; claim: RegExp; deps: string[]; ext?: RegExp }[] = 
   { name: "Flask", claim: /\bflask\b/i, deps: ["flask"] },
   { name: "Express", claim: /\bexpress(\.js)?\b/i, deps: ["express"] },
   { name: "TypeScript", claim: /\btypescript\b/i, deps: ["typescript"], ext: /\.tsx?$/ },
-  { name: "TensorFlow", claim: /\btensorflow\b/i, deps: ["tensorflow"] },
-  { name: "PyTorch", claim: /\bpytorch\b/i, deps: ["torch"] },
-  { name: "MongoDB", claim: /\bmongo(db)?\b/i, deps: ["mongoose", "mongodb", "pymongo"] },
 ];
+const FRAMEWORKS = ["React", "Vue", "Angular", "Django", "Flask", "Express"];
 
-const CLAIM_VERB = /\b(built|develop(ed)?|implement(ed)?|design(ed)?|creat(ed)?|integrat(ed)?|deploy(ed)?|engineer(ed)?|automat(ed)?|architect(ed)?|train(ed)?|achiev(ed)?|reduc(ed)?|improv(ed)?|led|launch(ed)?|optimi[sz]ed|real[- ]?time|full[- ]?stack)\b/i;
+const CLAIM_VERB = /\b(built|develop(ed)?|implement(ed)?|design(ed)?|creat(ed)?|integrat(ed)?|deploy(ed)?|engineer(ed)?|automat(ed)?|architect(ed)?|train(ed)?|achiev(ed)?|reduc(ed)?|improv(ed)?|led|launch(ed)?|optimi[sz]ed|clean(ed)?|evaluat(ed)?|generat(ed)?|analy[sz]ed)\b/i;
 const METRIC = /(\d+(\.\d+)?\s?(%|x|k\+?|\+|users|ms|seconds|requests|customers|downloads))|\b(improved|reduced|increased)\b.*\d/i;
 
+/** Legacy line-based extraction, kept for the public demo's free-text path. Workspaces use lib/claims.ts. */
 export function extractClaims(text: string, max = 8): string[] {
   const lines = text
-    .split(/\n|•|●|▪|◦|•|(?<=\.)\s+(?=[A-Z])/)
+    .split(/\n|•|●|▪|◦|(?<=\.)\s+(?=[A-Z])/)
     .map((l) => l.replace(/^[-–—*\s]+/, "").trim())
-    .filter((l) => l.length >= 25 && l.length <= 240 && CLAIM_VERB.test(l));
+    .filter((l) => l.length >= 25 && l.length <= 240 && CLAIM_VERB.test(l) && !/\|/.test(l));
   const seen = new Set<string>();
   const out: string[] = [];
   for (const l of lines) {
@@ -79,59 +128,6 @@ export function validateCitations(files: string[], tree: string[]): string[] {
   return [...new Set(files.filter((f) => set.has(f)))].slice(0, 4);
 }
 
-interface Signals { dep: boolean; code: boolean; path: boolean; impl: boolean; files: string[]; excerpts: Excerpt[]; notes: string[] }
-
-/** First line of `src` matched by `re`, with its 1-based line number. */
-function firstMatch(src: string, re: RegExp): { line: number; text: string } | null {
-  const m = re.exec(src);
-  if (!m) return null;
-  const line = src.slice(0, m.index).split("\n").length;
-  const full = src.split("\n")[line - 1] ?? "";
-  const text = full.trim().slice(0, 140);
-  return text ? { line, text } : null;
-}
-
-function gather(c: Concept, snap: Snap): Signals {
-  const files: string[] = [];
-  const excerpts: Excerpt[] = [];
-  const notes: string[] = [];
-  const hitDeps = c.deps.filter((d) => snap.deps.includes(d));
-  const dep = hitDeps.length > 0;
-  if (dep) {
-    notes.push(`dependency ${hitDeps.slice(0, 3).join(", ")} declared`);
-    const manifest = snap.tree.find((p) => /(^|\/)(package\.json|requirements\.txt|pyproject\.toml)$/.test(p));
-    if (manifest) files.push(manifest);
-  }
-  let code = false;
-  for (const [path, src] of Object.entries(snap.files)) {
-    if (/(^|\/)(package\.json|requirements\.txt|pyproject\.toml|pom\.xml|go\.mod|Cargo\.toml|Gemfile)$/.test(path)) continue;
-    for (const re of c.code) {
-      const hit = firstMatch(src, re);
-      if (hit) {
-        code = true;
-        if (excerpts.length < 2) excerpts.push({ file: path, line: hit.line, text: hit.text });
-        files.push(path);
-        break;
-      }
-    }
-    if (excerpts.length >= 2) break;
-  }
-  if (code) notes.push(`implementation found in ${[...new Set(excerpts.map((e) => e.file))].join(", ")}`);
-  const pathFiles = snap.tree.filter((p) => c.path.some((r) => r.test(p)));
-  const path = pathFiles.length > 0;
-  if (path) {
-    notes.push(`${pathFiles.length} matching file(s) such as ${pathFiles[0]}`);
-    files.push(...pathFiles.slice(0, 2));
-  }
-  return { dep, code, path, impl: code || (!!c.pathIsImpl && path), files, excerpts, notes };
-}
-
-function limitation(snap: Snap, extra?: string): string {
-  const inspected = Object.keys(snap.files).length;
-  const base = `Static inspection of ${inspected} sampled file(s) from ${snap.tree.length} in the repository. It shows code exists, not who wrote it, its quality, or that it runs.`;
-  return extra ? `${extra} ${base}` : base;
-}
-
 /** An excerpt is valid only if its file is in the tree AND its text really occurs in the retrieved content. */
 export function validateExcerpt(ex: Excerpt, snap: Pick<Snap, "tree" | "files">): boolean {
   if (!snap.tree.includes(ex.file)) return false;
@@ -139,63 +135,145 @@ export function validateExcerpt(ex: Excerpt, snap: Pick<Snap, "tree" | "files">)
   return typeof content === "string" && ex.text.length > 0 && content.includes(ex.text);
 }
 
-export function verifyClaim(claim: string, snaps: Snap[]): ClaimAudit {
-  const unable = (evidence: string): ClaimAudit => ({ claim, status: "Unable to Verify", evidence, files: [], excerpts: [], limitations: "No repository evidence was examined for this statement." });
-  if (snaps.length === 0) return unable("No accessible public repository was analysed for this claim yet.");
-  const metricOnly = METRIC.test(claim) && !CONCEPTS.some((c) => c.trigger.test(claim));
-  if (metricOnly) return unable("Quantitative outcome. Static code analysis cannot confirm it; ask for supporting data.");
+/** Lines that are imports, includes or comments: never implementation evidence. */
+const NON_CODE = /^\s*(import\s|from\s+[\w.]+\s+import\s|export\s+\*\s+from|export\s+\{[^}]*\}\s+from|#include|using\s+[\w.]+;|package\s|const\s+\w+\s*=\s*require\(|(?:var|let)\s+\w+\s*=\s*require\(|\/\/|#|\*|\/\*|<!--|"""|''')/;
 
-  // Contradiction only when the claim names THIS repository and its manifest shows a different stack (F3).
-  // Otherwise the claim may be about another project: the mismatch becomes a limitation, not a verdict.
-  const FRAMEWORKS = ["React", "Vue", "Angular", "Django", "Flask", "Express"];
-  const stackNotes = new Map<Snap, string>();
-  for (const snap of snaps) {
-    for (const st of STACKS) {
-      if (!st.claim.test(claim)) continue;
-      const hasDep = st.deps.some((d) => snap.deps.includes(d));
-      const hasExt = st.ext ? snap.tree.some((p) => st.ext!.test(p)) : false;
-      if (hasDep || hasExt || snap.deps.length === 0) continue;
-      const rival = STACKS.find((o) => o.name !== st.name && FRAMEWORKS.includes(o.name) && FRAMEWORKS.includes(st.name) && o.deps.some((d) => snap.deps.includes(d)));
-      if (!rival && st.name !== "TypeScript") continue;
-      const detail = st.name === "TypeScript" ? "No TypeScript files or dependency found; the codebase appears to be plain JavaScript." : `The dependency manifest shows ${rival!.name}, not ${st.name}.`;
-      if (claimNamesRepo(claim, snap)) {
-        const manifest = snap.tree.find((p) => /(^|\/)(package\.json|requirements\.txt)$/.test(p));
-        return { claim, status: "Contradicted", evidence: `${detail} The claim names this repository.`, files: manifest ? [manifest] : [], excerpts: [], limitations: limitation(snap, "Based on the dependency manifest only."), repoUrl: repoUrlOf(snap), commitSha: snap.commitSha };
-      }
-      stackNotes.set(snap, `${detail} The claim does not name this repository and may refer to another project, so this is not treated as a contradiction.`);
-    }
+function matchLine(src: string, res: RegExp[]): { line: number; text: string } | null {
+  const lines = src.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (!l.trim() || NON_CODE.test(l) || l.length > 400) continue;
+    if (res.some((r) => r.test(l))) return { line: i + 1, text: l.trim().slice(0, 160) };
   }
+  return null;
+}
 
-  const relevant = CONCEPTS.filter((c) => c.trigger.test(claim));
-  if (relevant.length === 0) return unable("No technical feature in this statement maps to something checkable in code.");
+const STOP = new Set(["with", "using", "from", "into", "that", "this", "their", "which", "data", "model", "built", "developed", "created", "implemented", "project", "application", "system", "based", "used"]);
+const keywords = (claim: string) => [...new Set(claim.toLowerCase().match(/[a-z][a-z0-9+#.]{3,}/g) ?? [])].filter((w) => !STOP.has(w)).slice(0, 12);
 
-  // Decompose composite claims (F7): each technical feature gets its own finding and citations.
-  type Part = NonNullable<ClaimAudit["parts"]>[number];
+interface Inspection { source: number; docs: number; meaningful: boolean; complete: boolean }
+
+export function inspectionOf(snap: Snap): Inspection {
+  const paths = Object.keys(snap.files);
+  const source = paths.filter((p) => fileKind(p) === "source").length;
+  const docs = paths.filter((p) => fileKind(p) === "doc" || fileKind(p) === "config").length + (snap.readme && !paths.some((p) => /(^|\/)readme/i.test(p)) ? 1 : 0);
+  return { source, docs, meaningful: source > 0, complete: !snap.truncated };
+}
+
+type Part = NonNullable<ClaimAudit["parts"]>[number];
+
+/** Excerpts already cited for an aspect, so one generic line is not reused for unrelated claims (ATS-012). */
+export type CitationLedger = Map<string, string>;
+
+function assessAspect(a: Aspect, claim: string, snap: Snap, insp: Inspection, ledger: CitationLedger): Part & { generic?: boolean } {
+  const kw = keywords(claim);
+  const sources = Object.entries(snap.files).filter(([p]) => fileKind(p) === "source" || (a.pathIsImpl && fileKind(p) === "config"));
+  // Rank candidate files by how much they relate to this specific claim.
+  const relevance = (p: string, src: string) => kw.reduce((n, w) => n + (p.toLowerCase().includes(w) ? 3 : 0) + (src.slice(0, 6000).toLowerCase().includes(w) ? 1 : 0), 0);
+  const ranked = sources.map(([p, s]) => ({ p, s, r: relevance(p, s) })).sort((x, y) => y.r - x.r);
+
+  const pick = (res: RegExp[]) => {
+    for (const { p, s } of ranked) {
+      const hit = matchLine(s, res);
+      if (!hit) continue;
+      const key = `${p}:${hit.line}`;
+      const owner = ledger.get(key);
+      if (owner && owner !== a.id) continue;
+      ledger.set(key, a.id);
+      return { file: p, line: hit.line, text: hit.text };
+    }
+    return null;
+  };
+
+  const specific = a.code?.length ? pick(a.code) : null;
+  const generic = !specific && a.generic?.length ? pick(a.generic) : null;
+  const pathFiles = (a.path ?? []).length ? snap.tree.filter((p) => a.path!.some((r) => r.test(p))) : [];
+  const depHits = (a.deps ?? []).filter((d) => snap.deps.includes(d));
+  const docMention = !!snap.readme && new RegExp(a.trigger.source, "i").test(snap.readme);
+  const where = `${snap.owner}/${snap.repo}`;
+
+  const finish = (status: ClaimStatus, evidence: string, files: string[], excerpts: Excerpt[]): Part & { generic?: boolean } => {
+    const vf = validateCitations(files, snap.tree);
+    const ve = excerpts.filter((e) => validateExcerpt(e, snap)).slice(0, 2);
+    if ((status === "Supported" || status === "Partially Supported") && vf.length === 0) {
+      return { concept: a.name, status: "Unable to Verify", evidence: "The cited evidence could not be validated against the repository snapshot.", files: [], excerpts: [] };
+    }
+    return { concept: a.name, status, evidence, files: vf, excerpts: ve };
+  };
+
+  if (specific) return finish("Supported", `Implementation of ${a.name} in ${specific.file} (line ${specific.line}).`, [specific.file], [specific]);
+  if (a.pathIsImpl && pathFiles.length) {
+    const f = pathFiles[0];
+    const content = snap.files[f];
+    const ex = content ? matchLine(content, [/\S/]) : null;
+    return finish("Supported", `${a.name[0].toUpperCase()}${a.name.slice(1)} configured in ${f}.`, [f], ex ? [{ file: f, line: ex.line, text: ex.text }] : []);
+  }
+  if (generic) {
+    return { ...finish("Partially Supported", `Only generic library use was found (${generic.file}, line ${generic.line}); it does not show the specific work described.`, [generic.file], [generic]), generic: true };
+  }
+  const weak = [depHits.length ? `declares ${depHits.slice(0, 3).join(", ")}` : "", pathFiles.length ? `has files named like ${pathFiles[0]}` : "", docMention ? "mentions it in the README" : ""].filter(Boolean);
+  if (!insp.meaningful) {
+    return { concept: a.name, status: "Unable to Verify", evidence: `No source code could be inspected in ${where}${insp.docs ? ` (only ${insp.docs} documentation or configuration file${insp.docs > 1 ? "s" : ""})` : ""}.${weak.length ? ` The repository ${weak.join(" and ")}, which is not implementation evidence.` : ""}`, files: [], excerpts: [] };
+  }
+  if (weak.length) {
+    return { concept: a.name, status: "Unable to Verify", evidence: `The repository ${weak.join(" and ")}, but no implementation of ${a.name} was found in the ${insp.source} inspected source file${insp.source > 1 ? "s" : ""}. Declarations, file names and documentation are not implementation evidence.`, files: [], excerpts: [] };
+  }
+  if (!insp.complete) return { concept: a.name, status: "Unable to Verify", evidence: `Not seen in the inspected files, but the repository listing was truncated, so it may exist elsewhere.`, files: [], excerpts: [] };
+  return { concept: a.name, status: "Not Found", evidence: `Not detected in the ${insp.source} inspected source file${insp.source > 1 ? "s" : ""} of ${where}. It may exist in files that were not sampled.`, files: [], excerpts: [] };
+}
+
+function limitationText(snap: Snap, insp: Inspection, relation?: RepoRelation, extra?: string): string {
+  const at = snap.commitSha ? ` at commit ${snap.commitSha.slice(0, 7)}` : "";
+  const base = `Static inspection of ${insp.source} source file${insp.source === 1 ? "" : "s"} and ${insp.docs} document${insp.docs === 1 ? "" : "s"} out of ${snap.tree.length} in the repository${at}. It shows what the repository contains, not who wrote it, its quality, or that it runs.`;
+  const who = relation === "third_party" || relation === "fork_or_tutorial"
+    ? " This repository is a reference, fork or tutorial: its content is not credited as the candidate's own work."
+    : relation === "unclear" ? " The resume does not say how the candidate was involved in this repository." : " The candidate's own contribution is not verified.";
+  return [extra, base + who].filter(Boolean).join(" ");
+}
+
+export function verifyClaim(claim: string, snaps: Snap[], opts: { ledger?: CitationLedger; relation?: RepoRelation } = {}): ClaimAudit {
+  const ledger = opts.ledger ?? new Map();
+  const unable = (evidence: string, snap?: Snap): ClaimAudit => ({ claim, status: "Unable to Verify", evidence, files: [], excerpts: [],
+    limitations: snap ? limitationText(snap, inspectionOf(snap), opts.relation) : "No repository evidence was examined for this statement.", repoUrl: snap ? repoUrlOf(snap) : undefined, commitSha: snap?.commitSha });
+  if (snaps.length === 0) return unable("No accessible public repository was analysed for this claim.");
+  const aspects = ASPECTS.filter((a) => a.trigger.test(claim));
+  if (aspects.length === 0) {
+    return METRIC.test(claim)
+      ? unable("Quantitative outcome. Static code analysis cannot confirm it; ask for supporting data.", snaps[0])
+      : unable("This statement names no specific technical feature that can be checked in code.", snaps[0]);
+  }
+  // Generic UI wording only counts when no more specific aspect is present.
+  const relevant = aspects.length > 1 ? aspects.filter((a) => a.id !== "frontend" || /\b(react|vue|angular|svelte|frontend|front-end)\b/i.test(claim)) : aspects;
+
   let best: (ClaimAudit & { rank: number }) | null = null;
   for (const snap of snaps) {
-    const parts: Part[] = relevant.map((c) => {
-      const g = gather(c, snap);
-      const score = (g.dep ? 1 : 0) + (g.code ? 1 : 0) + (g.path ? 1 : 0);
-      // A dependency or file name alone never proves the feature was implemented.
-      let status: ClaimStatus = score >= 1.5 && g.impl ? "Supported" : score >= 0.5 ? "Partially Supported" : "Not Found";
-      let evidence = status === "Not Found" ? `No dependency, implementation or file pattern for ${c.name} found in ${snap.owner}/${snap.repo}.` : g.notes.join("; ");
-      if (status === "Partially Supported" && !g.impl) evidence += "; dependency or file presence only, no implementation code in the sampled files";
-      const files = validateCitations(g.files, snap.tree);
-      const excerpts = g.excerpts.filter((e) => validateExcerpt(e, snap)).slice(0, 2);
-      // Mandatory downgrade: Supported or Partially Supported must rest on at least one validated citation.
-      if ((status === "Supported" || status === "Partially Supported") && files.length === 0) { status = "Unable to Verify"; evidence = "Citations could not be validated against the repository snapshot."; }
-      return { concept: c.name, status, evidence, files, excerpts };
-    });
+    const insp = inspectionOf(snap);
+    let stackNote = "";
+    // Contradiction only when the claim names THIS repository and its manifest shows a different stack (F3).
+    for (const st of STACKS) {
+      if (!st.claim.test(claim) || snap.deps.length === 0) continue;
+      const hasDep = st.deps.some((d) => snap.deps.includes(d));
+      const hasExt = st.ext ? snap.tree.some((p) => st.ext!.test(p)) : false;
+      if (hasDep || hasExt) continue;
+      const rival = STACKS.find((o) => o.name !== st.name && FRAMEWORKS.includes(o.name) && FRAMEWORKS.includes(st.name) && o.deps.some((d) => snap.deps.includes(d)));
+      if (!rival && st.name !== "TypeScript") continue;
+      const detail = st.name === "TypeScript" ? "No TypeScript files or dependency were found." : `The dependency manifest shows ${rival!.name}, not ${st.name}.`;
+      if (!claimNamesRepo(claim, snap)) { stackNote = `${detail} The claim does not name this repository and may refer to another project, so this is not treated as a contradiction.`; continue; }
+      const manifest = snap.tree.find((p) => /(^|\/)(package\.json|requirements\.txt)$/.test(p));
+      return { claim, status: "Contradicted", evidence: `${detail} The claim names this repository.`, files: manifest ? [manifest] : [], excerpts: [], limitations: limitationText(snap, insp, opts.relation, "Based on the dependency manifest."), repoUrl: repoUrlOf(snap), commitSha: snap.commitSha };
+    }
+
+    const parts = relevant.map((a) => assessAspect(a, claim, snap, insp, ledger));
     const sup = parts.filter((p) => p.status === "Supported").length;
     const some = parts.filter((p) => p.status === "Supported" || p.status === "Partially Supported").length;
-    const status: ClaimStatus = parts.length === 1 ? parts[0].status : sup === parts.length ? "Supported" : some > 0 ? "Partially Supported" : parts.every((p) => p.status === "Unable to Verify") ? "Unable to Verify" : "Not Found";
+    const status: ClaimStatus = sup === parts.length ? "Supported" : some > 0 ? "Partially Supported" : parts.every((p) => p.status === "Not Found") ? "Not Found" : "Unable to Verify";
     const files = [...new Set(parts.flatMap((p) => p.files))].slice(0, 6);
-    const excerpts = parts.flatMap((p) => p.excerpts).slice(0, 3);
-    const evidence = parts.length === 1 ? parts[0].evidence : parts.map((p) => `${p.concept}: ${p.status}`).join(" | ");
-    const extra = [status === "Not Found" ? "The feature may exist in files that were not sampled." : "", stackNotes.get(snap) ?? ""].filter(Boolean).join(" ");
+    const excerpts = parts.flatMap((p) => p.excerpts).slice(0, 4);
+    const evidence = parts.length === 1 ? parts[0].evidence : parts.map((p) => `${p.concept}: ${p.evidence}`).join(" ");
     const audit: ClaimAudit & { rank: number } = {
-      claim, status, evidence, files, excerpts, limitations: limitation(snap, extra || undefined), repoUrl: repoUrlOf(snap), commitSha: snap.commitSha,
-      parts: parts.length > 1 ? parts : undefined, rank: RANK[status] * 10 + sup,
+      claim, status, evidence, files, excerpts, limitations: limitationText(snap, insp, opts.relation, stackNote || undefined), repoUrl: repoUrlOf(snap), commitSha: snap.commitSha,
+      parts: parts.length > 1 ? parts.map(({ concept, status: s, evidence: e, files: f, excerpts: x }) => ({ concept, status: s, evidence: e, files: f, excerpts: x })) : undefined,
+      rank: RANK[status] * 10 + sup,
     };
     if (!best || audit.rank > best.rank) best = audit;
   }
@@ -206,7 +284,7 @@ export function verifyClaim(claim: string, snaps: Snap[]): ClaimAudit {
 
 const RANK: Record<ClaimStatus, number> = { Supported: 5, "Partially Supported": 4, Contradicted: 3, "Not Found": 2, "Unable to Verify": 1 };
 
-/** Combine per-repository audits of the same claim list, keeping the strongest finding for each claim. */
+/** Combine audits of the same claim list from several repositories, keeping the strongest finding for each claim. */
 export function mergeAudits(existing: ClaimAudit[], incoming: ClaimAudit[]): ClaimAudit[] {
   const out = existing.map((e) => ({ ...e }));
   for (const inc of incoming) {
@@ -217,49 +295,49 @@ export function mergeAudits(existing: ClaimAudit[], incoming: ClaimAudit[]): Cla
   return out;
 }
 
-const BOILERPLATE = ["seamless", "robust", "leverage", "cutting-edge", "state-of-the-art", "comprehensive solution", "empower", "revolutioniz", "game-changing", "delve", "elevate"];
-const AI_FILES = [/\.cursorrules$/, /(^|\/)CLAUDE\.md$/, /(^|\/)AGENTS\.md$/, /copilot-instructions\.md$/, /\.aider/, /\.windsurfrules$/];
-
-/** Observable, non-punitive context. Never a percentage and never auto-deducted. */
-export function aiIndicators(snaps: Snap[]): string[] {
-  const out: string[] = [];
-  for (const s of snaps) {
-    const id = `${s.owner}/${s.repo}`;
-    const aiFile = s.tree.find((p) => AI_FILES.some((r) => r.test(p)));
-    if (aiFile) out.push(`${id}: contains an AI-assistant configuration file (${aiFile}). Many teams use these openly; it indicates tooling, not misconduct.`);
-    const src = s.tree.filter((p) => /\.(ts|tsx|js|jsx|py|java|go|cpp)$/.test(p)).length;
-    if (s.commits != null && s.commits <= 2 && src >= 15) out.push(`${id}: ${src} source files arrived in ${s.commits} commit(s). Worth asking how the project was developed.`);
-    const hits = BOILERPLATE.filter((w) => s.readme.toLowerCase().includes(w));
-    if (hits.length >= 3) out.push(`${id}: README uses marketing-style phrasing (${hits.slice(0, 3).join(", ")}). Stylistic only.`);
-  }
-  return out;
+/** Kept for API compatibility. Authorship or AI-assistance "signals" are not produced (F6): they are not evidence. */
+export function aiIndicators(_snaps: Snap[]): string[] {
+  void _snaps;
+  return [];
 }
 
-function symbols(src: string): string[] {
-  const names = new Set<string>();
-  for (const m of src.matchAll(/(?:function\s+|def\s+|class\s+|const\s+)([A-Za-z_][A-Za-z0-9_]{3,})\s*(?:\(|=\s*(?:async\s*)?\(|:)/g)) names.add(m[1]);
-  return [...names].filter((n) => !/^(index|main|app|test|handler)$/i.test(n)).slice(0, 12);
-}
+const shortClaim = (c: string, n = 120) => {
+  const t = c.replace(/\s+/g, " ").trim();
+  if (t.length <= n) return t;
+  const cut = t.slice(0, n);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), 40))}…`;
+};
+const asVerbPhrase = (c: string) => { const t = shortClaim(c); return /^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t; };
 
-export function repoAnchoredQuestions(snaps: Snap[], claims: ClaimAudit[]): { q: string; anchor: string }[] {
+/**
+ * Interview questions about the candidate's OWN stated work (ATS-005, ATS-013). Questions never ask about
+ * arbitrary functions in a repository, and never about third-party code the candidate only referenced.
+ */
+export function repoAnchoredQuestions(snaps: Snap[], claims: ClaimAudit[], relation?: RepoRelation): { q: string; anchor: string }[] {
   const qs: { q: string; anchor: string }[] = [];
+  if (relation === "third_party" || relation === "fork_or_tutorial") {
+    const s = snaps[0];
+    if (s) qs.push({ q: `You listed ${s.owner}/${s.repo} as a reference. What did you build yourself using what you learned from it, and where can we see it?`, anchor: repoUrlOf(s) });
+    return qs;
+  }
   for (const c of claims) {
     if (qs.length >= 5) break;
-    if (c.status === "Not Found" || c.status === "Contradicted") {
-      qs.push({ q: `Your resume says: "${c.claim.slice(0, 110)}". Point me to where this lives in the repository and walk me through it.`, anchor: c.repoUrl ?? "resume" });
+    if (c.status === "Supported" && c.files[0]) {
+      qs.push({ q: `In ${c.files[0]}, walk me through how you ${asVerbPhrase(c.claim)}. Which parts did you write, and what would you change now?`, anchor: c.files[0] });
+    } else if (c.status === "Partially Supported" && c.parts?.length) {
+      const has = c.parts.filter((p) => p.status === "Supported").map((p) => p.concept);
+      const lacks = c.parts.filter((p) => p.status !== "Supported").map((p) => p.concept);
+      qs.push({ q: has.length
+        ? `You wrote that you ${asVerbPhrase(c.claim)}. The repository shows ${has.join(" and ")} but not ${lacks.join(" or ")}. Where is that part, and what was your role?`
+        : `You wrote that you ${asVerbPhrase(c.claim)}. Only generic library use is visible in the code. How did you implement the specific part?`, anchor: c.files[0] ?? c.repoUrl ?? "resume" });
+    } else if (c.status === "Partially Supported") {
+      qs.push({ q: `You wrote that you ${asVerbPhrase(c.claim)}. The code shows only generic use so far. How did you implement it, and how did you check it worked?`, anchor: c.files[0] ?? c.repoUrl ?? "resume" });
+    } else if (c.status !== "Contradicted") {
+      qs.push({ q: `Walk me through how you ${asVerbPhrase(c.claim)}. Which files or commits show this work?`, anchor: c.repoUrl ?? "resume" });
+    } else {
+      qs.push({ q: `Your resume says: "${shortClaim(c.claim, 100)}". The repository's manifest suggests a different stack. Can you explain?`, anchor: c.files[0] ?? c.repoUrl ?? "resume" });
     }
   }
-  for (const s of snaps) {
-    for (const [path, src] of Object.entries(s.files)) {
-      if (qs.length >= 5) break;
-      const syms = symbols(src);
-      if (syms.length === 0) continue;
-      const fn = syms[Math.floor(syms.length / 2)];
-      qs.push({ q: `In ${path}, what does \`${fn}\` do, what inputs can break it, and how would you test it?`, anchor: path });
-    }
-  }
-  const supported = claims.find((c) => c.status === "Supported" && c.files[0]);
-  if (supported && qs.length < 5) qs.push({ q: `${supported.files[0]} backs your claim "${supported.claim.slice(0, 80)}". What would you change to make it production-ready?`, anchor: supported.files[0] });
   return qs.slice(0, 5);
 }
 
@@ -268,11 +346,17 @@ export interface RepoAnalysis {
   evidencedSkills: string[];
   aiIndicators: string[];
   questions: { q: string; anchor: string }[];
+  inspection: { sourceFiles: number; docFiles: number; meaningful: boolean };
 }
 
-export function analyze(claimTexts: string[], snaps: Snap[]): RepoAnalysis {
-  const claims = claimTexts.map((c) => verifyClaim(c, snaps));
+export function analyze(claimTexts: string[], snaps: Snap[], relation?: RepoRelation): RepoAnalysis {
+  const ledger: CitationLedger = new Map();
+  const claims = claimTexts.map((c) => verifyClaim(c, snaps, { ledger, relation }));
   const ev = new Set<string>();
-  for (const s of snaps) evidencedSkills(s.deps, s.files, s.tree).forEach((x) => ev.add(x));
-  return { claims, evidencedSkills: [...ev], aiIndicators: aiIndicators(snaps), questions: repoAnchoredQuestions(snaps, claims) };
+  for (const s of snaps) evidencedSkills(s.deps, Object.fromEntries(Object.entries(s.files).filter(([p]) => fileKind(p) === "source")), s.tree).forEach((x) => ev.add(x));
+  const insp = snaps.map(inspectionOf);
+  return {
+    claims, evidencedSkills: [...ev], aiIndicators: [], questions: repoAnchoredQuestions(snaps, claims, relation),
+    inspection: { sourceFiles: insp.reduce((a, i) => a + i.source, 0), docFiles: insp.reduce((a, i) => a + i.docs, 0), meaningful: insp.some((i) => i.meaningful) },
+  };
 }

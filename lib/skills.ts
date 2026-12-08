@@ -7,19 +7,19 @@ export interface SkillDef {
 }
 
 export const SKILLS: SkillDef[] = [
-  { name: "React", aliases: ["react", "reactjs", "react.js"], deps: ["react", "react-dom"], code: [/from ["']react["']/, /useState\(/] },
-  { name: "Next.js", aliases: ["next.js", "nextjs", "next js"], deps: ["next"], code: [/from ["']next\//] },
+  { name: "React", aliases: ["react", "reactjs", "react.js"], deps: ["react", "react-dom"], code: [/useState\(|useEffect\(|useReducer\(/] },
+  { name: "Next.js", aliases: ["next.js", "nextjs", "next js"], deps: ["next"], code: [/export default (async )?function \w+(Page|Layout)\b|generateMetadata\(|NextResponse\./] },
   { name: "TypeScript", aliases: ["typescript"], deps: ["typescript"], code: [/:\s*(string|number|boolean)\b.*[;,)=]/] },
   { name: "JavaScript", aliases: ["javascript", "es6"], deps: [], code: [/\bfunction\b|=>/] },
   { name: "Node.js", aliases: ["node.js", "nodejs", "node js"], deps: ["express", "fastify", "koa", "@nestjs/core"], code: [/require\(["']|process\.env/] },
   { name: "Express", aliases: ["express", "express.js"], deps: ["express"], code: [/express\(\)/] },
   { name: "Python", aliases: ["python"], deps: [], code: [/^\s*def \w+\(|^import \w+|^from \w+ import/m] },
-  { name: "Django", aliases: ["django"], deps: ["django"], code: [/from django/] },
+  { name: "Django", aliases: ["django"], deps: ["django"], code: [/models\.Model\)|urlpatterns\s*=|def \w+\(request\b/] },
   { name: "Flask", aliases: ["flask"], deps: ["flask"], code: [/Flask\(__name__\)/] },
   { name: "FastAPI", aliases: ["fastapi"], deps: ["fastapi"], code: [/FastAPI\(/] },
   { name: "Machine Learning", aliases: ["machine learning", "ml", "scikit-learn", "sklearn"], deps: ["scikit-learn", "sklearn", "xgboost", "numpy", "pandas"], code: [/\.fit\(|train_test_split/] },
   { name: "Deep Learning", aliases: ["deep learning", "neural network", "pytorch", "tensorflow", "keras"], deps: ["torch", "tensorflow", "keras"], code: [/nn\.Module|Sequential\(/] },
-  { name: "NLP", aliases: ["nlp", "natural language", "transformers", "llm"], deps: ["transformers", "nltk", "spacy", "openai", "langchain"], code: [/tokenizer|from transformers/i] },
+  { name: "NLP", aliases: ["nlp", "natural language", "transformers", "llm"], deps: ["transformers", "nltk", "spacy", "openai", "langchain"], code: [/from_pretrained\(|pipeline\(\s*["']|spacy\.load\(|nltk\.\w+\(/] },
   { name: "SQL", aliases: ["sql", "postgresql", "postgres", "mysql", "sqlite"], deps: ["pg", "mysql", "mysql2", "sqlite3", "psycopg2", "sqlalchemy", "prisma", "knex"], code: [/\bSELECT\b.*\bFROM\b|CREATE TABLE/i] },
   { name: "MongoDB", aliases: ["mongodb", "mongo", "mongoose"], deps: ["mongoose", "mongodb", "pymongo"], code: [/mongoose\.|MongoClient/] },
   { name: "Docker", aliases: ["docker", "containers"], deps: [], code: [/^FROM \w+/m] },
@@ -45,22 +45,24 @@ export function findSkills(text: string): string[] {
   ).map((s) => s.name);
 }
 
+/** Skills shown by implementation code (not by a dependency declaration, an import or a file name alone). */
 export function evidencedSkills(deps: string[], files: Record<string, string>, tree: string[]): string[] {
-  const depSet = new Set(deps);
+  void deps;
   const hasPath = (re: RegExp) => tree.some((p) => re.test(p));
+  const NON_CODE = /^\s*(import\s|from\s+[\w.]+\s+import\s|#include|\/\/|#|\*|\/\*|const\s+\w+\s*=\s*require\()/;
+  const codeLines = Object.values(files).map((c) => c.split("\n").filter((l) => l.trim() && !NON_CODE.test(l)).join("\n"));
   const out: string[] = [];
   for (const s of SKILLS) {
-    const byDep = s.deps.some((d) => depSet.has(d));
-    const byCode = s.code.length > 0 && Object.values(files).some((c) => s.code.some((r) => r.test(c)));
-    let byPath = false;
-    if (s.name === "Docker") byPath = hasPath(/(^|\/)Dockerfile$/);
-    if (s.name === "TypeScript") byPath = hasPath(/\.tsx?$/);
-    if (s.name === "Python") byPath = hasPath(/\.py$/);
-    if (s.name === "Java") byPath = hasPath(/\.java$/);
-    if (s.name === "C++") byPath = hasPath(/\.(cpp|hpp|cc)$/);
-    if (s.name === "Testing") byPath = hasPath(/(\.test\.|\.spec\.|(^|\/)tests?\/|test_.*\.py)/);
-    if (s.name === "Git") byPath = true;
-    if (byDep || byCode || byPath) out.push(s.name);
+    let ok = s.code.length > 0 && codeLines.some((c) => s.code.some((r) => r.test(c)));
+    // Language and build skills: having files written in that language or a build file is itself usage.
+    if (s.name === "Docker") ok = hasPath(/(^|\/)Dockerfile$/);
+    if (s.name === "TypeScript") ok = hasPath(/\.tsx?$/);
+    if (s.name === "Python") ok = hasPath(/\.py$/);
+    if (s.name === "Java") ok = hasPath(/\.java$/);
+    if (s.name === "C++") ok = hasPath(/\.(cpp|hpp|cc)$/);
+    if (s.name === "Testing") ok = hasPath(/(\.test\.|\.spec\.|(^|\/)tests?\/|test_.*\.py)/);
+    if (s.name === "Git" || s.name === "Communication") ok = false;
+    if (ok) out.push(s.name);
   }
   return out;
 }

@@ -193,7 +193,7 @@ describe("evaluations, human assessments and decisions", () => {
     const nonce = crypto.randomUUID();
     expect(await denied(evaluation(U.recruiterA, appA, { nonce }))).toBeNull();
     expect(await denied(evaluation(U.recruiterA, appA, { nonce }))).toMatch(/duplicate key/);
-    expect(await denied(evaluation(U.reviewerA, appA))).toMatch(/permission denied/);
+    expect(await denied(evaluation(U.viewerA, appA))).toMatch(/permission denied/);
     expect(await denied(evaluation(U.recruiterA, appA, { rubricVersionId: rvA }))).toMatch(/current rubric version/); // vacA is on v2 now
   });
   it("even a validly signed result must match the rubric, the reviewer scores and its own totals", async () => {
@@ -246,7 +246,7 @@ describe("app permission matrix matches the recruitment policies", () => {
     const tries: [Action, () => Promise<unknown>][] = [
       ["vacancies.manage", () => as(db, actor, "select public.create_vacancy($1, 'Parity role', '', $2::jsonb)", [orgA, RUBRIC], false)],
       ["candidates.upload", () => as(db, actor, "insert into public.candidates (organization_id, full_name) values ($1, 'Parity')", [orgA], false)],
-      ["evaluations.run", () => evaluation(actor, appA)],
+      ["evaluations.refresh", () => evaluation(actor, appA)],
       ["assessments.write", () => as(db, actor, "insert into public.criterion_assessments (organization_id, vacancy_id, application_id, rubric_version_id, criterion_id, points, note) values ($1, $2, $3, $4, 'practical', 1, 'parity check')", [orgA, vacA, appA, rvA], false)],
       ["decisions.write", () => as(db, actor, "insert into public.hiring_decisions (organization_id, application_id, decision, reason) values ($1, $2, 'on_hold', 'parity check')", [orgA, appA], false)],
     ];

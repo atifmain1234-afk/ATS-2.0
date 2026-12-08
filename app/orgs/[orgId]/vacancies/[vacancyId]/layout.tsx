@@ -18,8 +18,8 @@ export default async function VacancyLayout({ children, params }: { children: Re
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <p className="label"><Link href={`/orgs/${orgId}`} className="hover:underline">{v.vacancies}</Link> / {vac.status === "archived" ? "archived" : "open"}</p>
-          <h2 className="mt-1 truncate text-xl font-semibold text-white">{vac.title}</h2>
-          <p className="mt-1 text-xs text-neutral-500">{vac.rubric ? `Rubric version ${vac.rubric.version}` : "No rubric yet"}</p>
+          <h2 className="mt-1 truncate text-xl font-semibold text-fg">{vac.title}</h2>
+          <p className="mt-1 text-xs text-subtle">{vac.rubric ? `Rubric version ${vac.rubric.version}` : "No rubric yet"}</p>
         </div>
         <nav aria-label={`${v.vacancy} sections`} className="flex gap-2 text-sm">
           <Link href={base} className="btn">Candidates</Link>

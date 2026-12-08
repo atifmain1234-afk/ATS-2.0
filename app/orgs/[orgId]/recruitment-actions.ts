@@ -9,6 +9,8 @@ import { KNOWN_SKILLS, parseRubricInput } from "@/lib/recruitment/rubric-input";
 import { can } from "@/lib/auth/permissions";
 import { applyCorrection, evaluateApplication, MAX_RESUME_BYTES, processDocument, registerDocuments, type ProcessOutcome, type Registered } from "@/lib/recruitment/service";
 import { DECISION_KINDS } from "@/lib/recruitment/labels";
+import { requeueApplication, requeueVacancy, runQueue } from "@/lib/recruitment/pipeline";
+import { after } from "next/server";
 import { parseRepoUrl } from "@/lib/github";
 import type { PresetId } from "@/lib/types";
 
@@ -68,14 +70,17 @@ export async function saveRubric(orgId: string, vacancyId: string, _: ActionResu
   const { rubric, error: invalid } = parseRubricInput(form.get("rubric"));
   if (!rubric) return { error: invalid };
   try {
-    const { supabase } = await authorize(orgId, "vacancies.manage");
+    const { supabase, user } = await authorize(orgId, "vacancies.manage");
     const { error } = await supabase.rpc("create_rubric_version", { p_vacancy: vacancyId, p_rubric: rubric });
     if (error) throw error;
+    // Every candidate is re-scored on the new version automatically (no repeated GitHub or Gemini calls).
+    await requeueVacancy(supabase, orgId, vacancyId);
+    after(async () => { try { await runQueue(supabase, user.id, orgId, { vacancyId, budgetMs: 270_000 }); } catch (e) { console.error("[saveRubric:after]", (e as Error).message); } });
   } catch (e) {
     return { error: toUserError(e, "saveRubric") };
   }
   revalidatePath(vacancyPath(orgId, vacancyId), "layout");
-  return { message: "Saved as a new rubric version. Re-evaluate candidates to rank them on it; earlier evaluations stay in their history." };
+  return { message: "Saved as a new version. Candidates are being re-assessed on it; earlier results stay in their history." };
 }
 
 // ---------------------------------------------------------------- uploads
@@ -193,11 +198,15 @@ export async function correctCandidate(orgId: string, applicationId: string, _: 
     vacancyId = app.vacancy_id;
     const r = await applyCorrection(supabase, user.id, app.candidate_id, { ...p.data, skills, repos: repos.map((x) => `https://github.com/${x!.owner}/${x!.repo}`) });
     if (r.error) return { error: r.error };
+    if (r.reposChanged) {
+      await requeueApplication(supabase, orgId, applicationId, "verifying", { force: true });
+      after(async () => { try { await runQueue(supabase, user.id, orgId, { vacancyId: app.vacancy_id, budgetMs: 270_000 }); } catch (e) { console.error("[correct:after]", (e as Error).message); } });
+    }
   } catch (e) {
     return { error: toUserError(e, "correctCandidate") };
   }
   revalidatePath(vacancyPath(orgId, vacancyId), "layout");
-  return { message: "Saved. Corrections are marked as manual entries, and evaluations were updated." };
+  return { message: "Saved as manual entries. The assessment was updated." };
 }
 
 export async function assessCriterion(orgId: string, applicationId: string, criterionId: string, _: ActionResult, form: FormData): Promise<ActionResult> {
@@ -219,13 +228,13 @@ export async function assessCriterion(orgId: string, applicationId: string, crit
       criterion_id: criterionId, points: Math.round(points.data * 2) / 2, note: note.data,
     });
     if (error) throw error;
-    // Reviewers may score criteria but not write evaluations; their score is included at the next evaluation run.
-    if (can(role, "evaluations.run")) { await evaluateApplication(supabase, user.id, applicationId); rescored = true; }
+    // The reviewer's own score refreshes the deterministic assessment straight away (signed, validated by the database).
+    if (can(role, "evaluations.refresh")) { await evaluateApplication(supabase, user.id, applicationId); rescored = true; }
   } catch (e) {
     return { error: toUserError(e, "assessCriterion") };
   }
   revalidatePath(vacancyPath(orgId, vacancyId), "layout");
-  return { message: rescored ? "Assessment recorded and the score updated." : "Assessment recorded. It is included the next time a recruiter evaluates this candidate." };
+  return { message: rescored ? "Score saved. The assessment and ranking are updated." : "Score saved." };
 }
 
 export async function recordDecision(orgId: string, applicationId: string, _: ActionResult, form: FormData): Promise<ActionResult> {

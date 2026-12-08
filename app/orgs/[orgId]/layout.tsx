@@ -25,8 +25,8 @@ export default async function OrgLayout({ children, params }: { children: React.
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="label">{org.template === "campus" ? "Campus" : "Corporate"} workspace</p>
-          <h1 className="mt-1 text-2xl font-semibold text-white"><Link href={`/orgs/${orgId}`} className="hover:underline">{org.name}</Link></h1>
-          <p className="mt-1 text-sm text-neutral-400">Your role: <span className="text-white">{ROLE_LABEL[role]}</span> · {ROLE_HELP[role]}</p>
+          <h1 className="mt-1 text-2xl font-semibold text-fg"><Link href={`/orgs/${orgId}`} className="hover:underline">{org.name}</Link></h1>
+          <p className="mt-1 text-sm text-muted">Your role: <span className="text-fg">{ROLE_LABEL[role]}</span> · {ROLE_HELP[role]}</p>
         </div>
         {others.length > 0 && (
           <nav aria-label="Switch organization" className="text-sm">
@@ -35,7 +35,7 @@ export default async function OrgLayout({ children, params }: { children: React.
           </nav>
         )}
       </div>
-      <nav aria-label="Workspace" className="flex flex-wrap gap-2 border-b border-ink-700 pb-3 text-sm">
+      <nav aria-label="Workspace" className="flex flex-wrap gap-2 border-b border-line pb-3 text-sm">
         <Link href={`/orgs/${orgId}`} className="btn">{org.template === "campus" ? "Positions and drives" : "Vacancies"}</Link>
         <Link href={`/orgs/${orgId}/candidates`} className="btn">Candidates</Link>
         <Link href={`/orgs/${orgId}/insights`} className="btn">{org.template === "campus" ? "Placement readiness" : "Insights"}</Link>

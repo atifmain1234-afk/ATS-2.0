@@ -129,7 +129,11 @@ describe("Milestone 2 workflow", () => {
     const crit = Object.fromEntries(e.criteria.map((c) => [c.id, c]));
     expect(crit.technical_skills.status).toBe("scored");
     expect(crit.technical_skills.evidence.some((x) => x.page === 2)).toBe(true);
-    expect(crit.project_evidence).toMatchObject({ status: "pending", pending: "verification", points: null }); // repo listed, not verified yet
+    // A bare link without saying how the candidate was involved is not credited as their project (ATS-011): not assessable, never zero.
+    expect(crit.project_evidence).toMatchObject({ status: "not_available", points: null });
+    expect(crit.project_evidence.missing).toMatch(/relationship to the candidate/);
+    expect(e.provisional).toBe(true);
+    expect(e.missingCriteria).toContain(crit.practical.label);
     expect(crit.practical).toMatchObject({ status: "pending", pending: "human" });
     expect(e.coverage).toBe(50); // skills 25 + experience 15 + education 10
     expect(e.normalised).toBeGreaterThan(50);
@@ -150,8 +154,8 @@ describe("Milestone 2 workflow", () => {
     const app = await appOf(docs.asha.id);
     const ins = await as(U.reviewer).from("criterion_assessments").insert({ organization_id: org, vacancy_id: vac, application_id: app, rubric_version_id: rv1, criterion_id: "practical", points: 12, note: "Completed the take-home task with tests" });
     expect(ins.error).toBeNull();
-    await expect(evaluateApplication(as(U.reviewer), U.reviewer.id, app)).rejects.toThrow(/row-level security|permission/); // reviewers cannot write evaluations
-    expect(await evaluateApplication(as(U.recruiter), U.recruiter.id, app)).toMatchObject({ created: true });
+    // The reviewer's own score refreshes the signed, database-validated assessment straight away.
+    expect(await evaluateApplication(as(U.reviewer), U.reviewer.id, app)).toMatchObject({ created: true });
     const e = await latestEval(app);
     expect(e.criteria.find((c) => c.id === "practical")).toMatchObject({ status: "scored", points: 12 });
     expect(e.coverage).toBe(65);

@@ -22,7 +22,7 @@ export default async function Insights({ params, searchParams }: { params: Promi
   const campus = org.data.template === "campus";
   const list = vacs.data ?? [];
   const vac = list.find((v) => v.id === sp.vacancy) ?? list[0];
-  if (!vac) return <p className="panel p-5 text-sm text-neutral-400">Create a {campus ? "position or placement drive" : "vacancy"} first.</p>;
+  if (!vac) return <p className="panel p-5 text-sm text-muted">Create a {campus ? "position or placement drive" : "vacancy"} first.</p>;
 
   const [rv, apps, evals] = await Promise.all([
     supabase.from("rubric_versions").select("rubric, version").eq("id", vac.current_rubric_version_id).single(),
@@ -42,31 +42,31 @@ export default async function Insights({ params, searchParams }: { params: Promi
   });
   const rubric = rv.data!.rubric as Rubric;
   const s = cohortStats(members, rubric.required, rubric.preferred);
-  const bar = (n: number | null) => <div className="h-1.5 w-32 overflow-hidden rounded bg-ink-700"><div className="h-full bg-neutral-300" style={{ width: `${n ?? 0}%` }} /></div>;
+  const bar = (n: number | null) => <div className="h-1.5 w-32 overflow-hidden rounded bg-sunken"><div className="h-full bg-accent" style={{ width: `${n ?? 0}%` }} /></div>;
 
   return (
     <div className="space-y-5">
       <form method="get" className="flex flex-wrap items-end gap-3">
-        <label className="grid gap-1 text-xs text-neutral-400">{campus ? "Position or placement drive" : "Vacancy"}
-          <select name="vacancy" defaultValue={vac.id} className="rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 text-sm text-white">{list.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}</select></label>
+        <label className="grid gap-1 text-xs text-muted">{campus ? "Position or placement drive" : "Vacancy"}
+          <select name="vacancy" defaultValue={vac.id} className="rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg">{list.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}</select></label>
         <button className="btn" type="submit">Show</button>
         <Link className="btn" href={`/orgs/${orgId}/vacancies/${vac.id}`}>Open candidates</Link>
       </form>
       <section className="panel p-5" aria-labelledby="ready">
-        <h2 id="ready" className="text-sm font-semibold text-white">{campus ? "Placement readiness" : "Readiness distribution"} · rubric v{rv.data!.version}</h2>
-        <p className="mt-1 text-xs text-neutral-500">{s.total} evaluated candidate(s); {s.notRanked} not counted because less than {MIN_RANK_COVERAGE}% of the rubric could be assessed. Levels describe available evidence, not ability.</p>
-        <ul className="mt-3 grid gap-2 sm:grid-cols-5">{LEVELS.map((l) => <li key={l} className="rounded-lg border border-ink-700 p-3"><p className="text-xs text-neutral-400">{l}</p><p className="font-mono text-xl text-white">{s.readiness[l] ?? 0}</p></li>)}</ul>
+        <h2 id="ready" className="text-sm font-semibold text-fg">{campus ? "Placement readiness" : "Readiness distribution"} · rubric v{rv.data!.version}</h2>
+        <p className="mt-1 text-xs text-subtle">{s.total} evaluated candidate(s); {s.notRanked} not counted because less than {MIN_RANK_COVERAGE}% of the rubric could be assessed. Levels describe available evidence, not ability.</p>
+        <ul className="mt-3 grid gap-2 sm:grid-cols-5">{LEVELS.map((l) => <li key={l} className="rounded-lg border border-line p-3"><p className="text-xs text-muted">{l}</p><p className="font-mono text-xl text-fg">{s.readiness[l] ?? 0}</p></li>)}</ul>
       </section>
       <section className="panel p-5" aria-labelledby="gaps">
-        <h2 id="gaps" className="text-sm font-semibold text-white">{campus ? "Cohort skill gaps" : "Skill coverage in the pipeline"}</h2>
-        <p className="mt-1 text-xs text-neutral-500">“Stated” counts only resumes that could be read. “Observed in inspected repositories” counts only candidates whose repositories were verified; candidates without inspected code are left out of that figure, not counted as lacking the skill. Neither is a proficiency measure.</p>
-        <table className="mt-3 w-full text-sm"><thead><tr className="text-left text-xs text-neutral-500"><th className="py-2 font-normal">Skill</th><th className="py-2 font-normal">Stated in resumes</th><th className="py-2 font-normal">Observed in inspected repositories</th></tr></thead>
-          <tbody className="divide-y divide-ink-800">{s.gaps.map((g) => {
+        <h2 id="gaps" className="text-sm font-semibold text-fg">{campus ? "Cohort skill gaps" : "Skill coverage in the pipeline"}</h2>
+        <p className="mt-1 text-xs text-subtle">“Stated” counts only resumes that could be read. “Observed in inspected repositories” counts only candidates whose repositories were verified; candidates without inspected code are left out of that figure, not counted as lacking the skill. Neither is a proficiency measure.</p>
+        <table className="mt-3 w-full text-sm"><thead><tr className="text-left text-xs text-subtle"><th className="py-2 font-normal">Skill</th><th className="py-2 font-normal">Stated in resumes</th><th className="py-2 font-normal">Observed in inspected repositories</th></tr></thead>
+          <tbody className="divide-y divide-line">{s.gaps.map((g) => {
             const a = pct(g.stated, g.readable), b = pct(g.observed, g.inspected);
             return (
-              <tr key={`${g.kind}-${g.skill}`}><td className="py-2 text-neutral-200">{g.skill} <span className="text-xs text-neutral-500">{g.kind}</span>{a !== null && a < 50 && <span className="ml-2 text-xs text-warn">gap</span>}</td>
-                <td className="py-2"><div className="flex items-center gap-2">{bar(a)}<span className="font-mono text-xs text-neutral-300">{a === null ? "n/a" : `${a}%`} ({g.stated}/{g.readable})</span></div></td>
-                <td className="py-2"><div className="flex items-center gap-2">{bar(b)}<span className="font-mono text-xs text-neutral-300">{b === null ? "no repositories inspected" : `${b}% (${g.observed}/${g.inspected})`}</span></div></td></tr>);
+              <tr key={`${g.kind}-${g.skill}`}><td className="py-2 text-fg">{g.skill} <span className="text-xs text-subtle">{g.kind}</span>{a !== null && a < 50 && <span className="ml-2 text-xs text-warn">gap</span>}</td>
+                <td className="py-2"><div className="flex items-center gap-2">{bar(a)}<span className="font-mono text-xs text-fg-2">{a === null ? "n/a" : `${a}%`} ({g.stated}/{g.readable})</span></div></td>
+                <td className="py-2"><div className="flex items-center gap-2">{bar(b)}<span className="font-mono text-xs text-fg-2">{b === null ? "no repositories inspected" : `${b}% (${g.observed}/${g.inspected})`}</span></div></td></tr>);
           })}</tbody></table>
       </section>
     </div>

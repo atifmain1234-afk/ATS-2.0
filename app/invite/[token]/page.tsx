@@ -28,7 +28,7 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
   if (inv.already_member && inv.organization_id) {
     return (
       <AuthShell title={`You're already in ${inv.organization_name}`}>
-        <p className="text-sm text-neutral-300">You are signed in as {user.email}, which is already a member. This invitation has not been used and remains available for the person it was meant for.</p>
+        <p className="text-sm text-fg-2">You are signed in as {user.email}, which is already a member. This invitation has not been used and remains available for the person it was meant for.</p>
         <Link className="btn mt-5" href={`/orgs/${inv.organization_id}`}>Open organization</Link>
       </AuthShell>
     );
@@ -36,15 +36,15 @@ export default async function InvitePage({ params }: { params: Promise<{ token: 
   const blocked = inv.email_restricted && (!inv.email_matches || !inv.email_verified);
   return (
     <AuthShell title={`Join ${inv.organization_name}`}>
-      <p className="text-sm text-neutral-300">You were invited as <span className="text-white">{roleLabel}</span>. Signed in as {user.email}.</p>
+      <p className="text-sm text-fg-2">You were invited as <span className="text-fg">{roleLabel}</span>. Signed in as {user.email}.</p>
       {inv.email_restricted && !inv.email_matches && (
         <p role="alert" className="mt-3 text-sm text-bad">This invitation was issued for a different email address. Sign in with the invited address to accept it.</p>
       )}
       {inv.email_restricted && inv.email_matches && !inv.email_verified && (
         <p role="alert" className="mt-3 text-sm text-bad">This invitation is restricted to a verified email address, and yours has not been confirmed by email. Ask the inviter for an unrestricted link.</p>
       )}
-      {inv.email_restricted && !blocked && <p className="mt-2 text-xs text-neutral-500">Restricted to your verified email address.</p>}
-      <p className="mt-2 text-xs text-neutral-500">Expires {new Date(inv.expires_at).toLocaleString()}.</p>
+      {inv.email_restricted && !blocked && <p className="mt-2 text-xs text-subtle">Restricted to your verified email address.</p>}
+      <p className="mt-2 text-xs text-subtle">Expires {new Date(inv.expires_at).toLocaleString()}.</p>
       {!blocked && <div className="mt-5"><ActionForm action={acceptInvite.bind(null, token)}><Submit variant="primary">Accept invitation</Submit></ActionForm></div>}
     </AuthShell>
   );
@@ -64,7 +64,7 @@ type Preview = {
 function Invalid() {
   return (
     <AuthShell title="Invitation unavailable">
-      <p className="text-sm text-neutral-300">This invitation is invalid, has expired or has already been used. Ask the person who invited you for a new link.</p>
+      <p className="text-sm text-fg-2">This invitation is invalid, has expired or has already been used. Ask the person who invited you for a new link.</p>
       <Link className="btn mt-5" href="/orgs">Go to your organizations</Link>
     </AuthShell>
   );

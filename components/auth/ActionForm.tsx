@@ -32,13 +32,13 @@ function OneTimeLink({ link }: { link: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
-      <input readOnly value={link} aria-label="Invitation link" onFocus={(e) => e.currentTarget.select()} className="min-w-0 flex-1 rounded-lg border border-ink-600 bg-ink-950 px-3 py-2 font-mono text-xs text-neutral-100" />
+      <input readOnly value={link} aria-label="Invitation link" onFocus={(e) => e.currentTarget.select()} className="input min-w-0 flex-1 font-mono text-xs" />
       <button type="button" className="btn" onClick={async () => { try { await navigator.clipboard.writeText(link); setCopied(true); } catch { setCopied(false); } }}>{copied ? "Copied" : "Copy"}</button>
     </div>
   );
 }
 
-export function Submit({ children, variant = "default" }: { children: ReactNode; variant?: "default" | "primary" | "danger" }) {
-  const cls = variant === "primary" ? "btn btn-primary" : variant === "danger" ? "btn !border-bad/60 !text-bad hover:!bg-bad/10" : "btn";
-  return <button type="submit" className={`${cls} w-fit`}>{children}</button>;
+export function Submit({ children, variant = "default", full }: { children: ReactNode; variant?: "default" | "primary" | "danger"; full?: boolean }) {
+  const cls = variant === "primary" ? "btn btn-primary" : variant === "danger" ? "btn btn-danger" : "btn";
+  return <button type="submit" className={`${cls} ${full ? "w-full" : "w-fit"}`}>{children}</button>;
 }

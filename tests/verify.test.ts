@@ -18,11 +18,12 @@ describe("claim verification", () => {
     expect(r.excerpts.every((e) => validateExcerpt(e, s))).toBe(true);
     expect(r.limitations.length).toBeGreaterThan(10);
   });
-  it("never treats a dependency alone as a full implementation", () => {
+  it("never treats a dependency declaration as implementation evidence (ATS-010)", () => {
     const s = snap({ tree: ["package.json"], files: { "package.json": '{"dependencies":{"tensorflow":"2"}}' }, deps: ["tensorflow"] });
     const r = verifyClaim("Developed a machine learning image classifier using TensorFlow", [s]);
-    expect(r.status).toBe("Partially Supported");
-    expect(r.evidence).toMatch(/no implementation code/i);
+    expect(r.status).toBe("Unable to Verify");
+    expect(r.evidence).toMatch(/no source code could be inspected|not implementation evidence/i);
+    expect(r.files).toEqual([]);
   });
   it("marks absent features Not Found", () => {
     expect(verifyClaim("Implemented real-time chat with WebSockets", [snap()]).status).toBe("Not Found");
@@ -39,8 +40,8 @@ describe("claim verification", () => {
     const s = snap({ tree: ["package.json", "server.js", "tests/a.test.js", "auth/login.js"], deps: ["express", "jsonwebtoken"],
       files: { "server.js": "const app = express();\napp.get('/x', (req,res)=>res.send('ok'))", "auth/login.js": "const t = jwt.sign(user, k)", "package.json": "{}" } });
     const r = verifyClaim("Built a REST API with JWT authentication and real-time WebSocket updates", [s]);
-    expect(r.parts?.map((p) => p.concept).sort()).toEqual(["REST API", "authentication", "real-time"].sort());
-    expect(r.parts?.find((p) => p.concept === "real-time")?.status).toBe("Not Found");
+    expect(r.parts?.map((p) => p.concept).sort()).toEqual(["REST API", "authentication", "real-time messaging"].sort());
+    expect(r.parts?.find((p) => p.concept === "real-time messaging")?.status).toBe("Not Found");
     expect(r.parts?.find((p) => p.concept === "authentication")?.files).toContain("auth/login.js");
     expect(r.status).toBe("Partially Supported"); // not every part is supported
     for (const p of r.parts ?? []) if (p.status === "Supported" || p.status === "Partially Supported") expect(p.files.length).toBeGreaterThan(0);

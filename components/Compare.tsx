@@ -16,42 +16,42 @@ export default function Compare({ a, b, sa, sb, vacancyTitle, onClose }: { a: Ca
   const rows = [...new Set([...sa.breakdown, ...sb.breakdown].map((x) => x.id))];
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-black/80 p-4" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label="Candidate comparison" onClick={(e) => e.stopPropagation()} className="mx-auto my-6 max-w-5xl rounded-xl border border-ink-700 bg-ink-950 p-5 sm:p-6">
+      <div role="dialog" aria-modal="true" aria-label="Candidate comparison" onClick={(e) => e.stopPropagation()} className="mx-auto my-6 max-w-5xl rounded-xl border border-line bg-surface p-5 sm:p-6">
         <div className="mb-4 flex items-start justify-between gap-3">
-          <div><h2 className="text-xl font-semibold text-white">Side-by-side comparison</h2><p className="text-sm text-neutral-400">Same vacancy: {vacancyTitle}</p></div>
+          <div><h2 className="text-xl font-semibold text-fg">Side-by-side comparison</h2><p className="text-sm text-muted">Same vacancy: {vacancyTitle}</p></div>
           <button className="btn" onClick={onClose}>Close</button>
         </div>
         <div className="grid gap-4 md:grid-cols-2">
           {cols.map(({ c, s }) => (
             <div key={c.id} className="panel space-y-4 p-5">
-              <div><p className="label">{c.archetype}</p><h3 className="text-lg font-semibold text-white">{c.name}</h3>
-                <div className="mt-2 flex items-center gap-3"><span className="font-mono text-3xl text-white">{s.total}</span><LevelBadge l={s.potential} /></div></div>
+              <div><p className="label">{c.archetype}</p><h3 className="text-lg font-semibold text-fg">{c.name}</h3>
+                <div className="mt-2 flex items-center gap-3"><span className="font-mono text-3xl text-fg">{s.total}</span><LevelBadge l={s.potential} /></div></div>
               <Meter label="Evidence confidence" value={s.confidence} tone={toneFor(s.confidence)} />
               <Meter label="Claim-Evidence Consistency Score" value={s.consistency} tone={toneFor(s.consistency)} />
               <div className="space-y-1.5 text-sm">
                 <p className="label">Project evidence</p>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
-                  {(["Supported", "Partially Supported", "Not Found", "Contradicted", "Unable to Verify"] as const).map((st) => <span key={st} className="flex items-center gap-1"><StatusPill s={st} /><span className="font-mono text-neutral-300">{count(c, st)}</span></span>)}
+                  {(["Supported", "Partially Supported", "Not Found", "Contradicted", "Unable to Verify"] as const).map((st) => <span key={st} className="flex items-center gap-1"><StatusPill s={st} /><span className="font-mono text-fg-2">{count(c, st)}</span></span>)}
                 </div>
               </div>
               <div className="space-y-1.5 text-sm">
                 <p className="label">Skills</p>
-                <p className="text-neutral-300">{c.evidencedSkills.length} evidenced in code, {c.skills.filter((x) => !c.evidencedSkills.includes(x)).length} claimed only</p>
+                <p className="text-fg-2">{c.evidencedSkills.length} evidenced in code, {c.skills.filter((x) => !c.evidencedSkills.includes(x)).length} claimed only</p>
               </div>
               <div className="space-y-1.5 text-sm">
                 <p className="label">Experience and education</p>
-                <p className="text-neutral-300">{get(s, "experience")?.basis ?? get(s, "teaching")?.basis}</p>
-                <p className="text-neutral-300">{get(s, "education")?.basis}</p>
+                <p className="text-fg-2">{get(s, "experience")?.basis ?? get(s, "teaching")?.basis}</p>
+                <p className="text-fg-2">{get(s, "education")?.basis}</p>
               </div>
               <ul className="space-y-1 text-sm">
-                {rows.map((id) => { const x = get(s, id); return x ? <li key={id} className="flex justify-between text-neutral-300"><span>{x.label}</span><span className="font-mono">{x.status === "scored" ? `${x.score}/${x.max}` : x.status === "pending" ? "pending" : "n/a"}</span></li> : null; })}
+                {rows.map((id) => { const x = get(s, id); return x ? <li key={id} className="flex justify-between text-fg-2"><span>{x.label}</span><span className="font-mono">{x.status === "scored" ? `${x.score}/${x.max}` : x.status === "pending" ? "pending" : "n/a"}</span></li> : null; })}
               </ul>
-              <div><p className="label mb-1">Strengths</p><ul className="space-y-1 text-sm text-neutral-300">{c.strengths.map((x) => <li key={x}>+ {x}</li>)}</ul></div>
-              <div><p className="label mb-1">Missing evidence</p><ul className="space-y-1 text-sm text-neutral-300">{c.gaps.map((x) => <li key={x}>– {x}</li>)}</ul></div>
+              <div><p className="label mb-1">Strengths</p><ul className="space-y-1 text-sm text-fg-2">{c.strengths.map((x) => <li key={x}>+ {x}</li>)}</ul></div>
+              <div><p className="label mb-1">Missing evidence</p><ul className="space-y-1 text-sm text-fg-2">{c.gaps.map((x) => <li key={x}>– {x}</li>)}</ul></div>
             </div>
           ))}
         </div>
-        <p className="mt-4 text-xs text-neutral-500">Comparison informs a human decision. It does not make one.</p>
+        <p className="mt-4 text-xs text-subtle">Comparison informs a human decision. It does not make one.</p>
       </div>
     </div>
   );

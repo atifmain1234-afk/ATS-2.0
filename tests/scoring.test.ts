@@ -32,8 +32,8 @@ describe("rubric validation", () => {
 
 describe("score aggregation", () => {
   const sc = (id: string, vid: string) => scoreCandidate(by(id), rubricOf(vid));
-  it("ranks the genuine builder well above the inflated resume", () => {
-    expect(sc("s-meera", "v-corp").total).toBeGreaterThan(sc("s-rohan", "v-corp").total + 25);
+  it("ranks the evidence-rich builder above the broad-claims resume (stated experience is not cut by repository findings)", () => {
+    expect(sc("s-meera", "v-corp").total).toBeGreaterThan(sc("s-rohan", "v-corp").total + 15);
   });
   it("never exceeds 100 and never exceeds a criterion maximum", () => {
     for (const c of ws.candidates) {

@@ -66,6 +66,7 @@ class Query implements PromiseLike<Res> {
   private off: number | null = null;
   private payload: Record<string, unknown>[] = [];
   private patch: Record<string, unknown> = {};
+  private conflict: string | null = null;
 
   constructor(private db: PGlite, private user: User, private table: string) { ident(table); }
 
@@ -79,10 +80,17 @@ class Query implements PromiseLike<Res> {
     return this;
   }
   insert(v: Record<string, unknown> | Record<string, unknown>[]) { this.op = "insert"; this.payload = Array.isArray(v) ? v : [v]; return this; }
+  upsert(v: Record<string, unknown> | Record<string, unknown>[], o: { onConflict?: string; ignoreDuplicates?: boolean } = {}) {
+    if (!o.ignoreDuplicates || !o.onConflict) throw new Error("fake-supabase: only upsert(..., { onConflict, ignoreDuplicates: true }) is supported");
+    this.op = "insert"; this.payload = Array.isArray(v) ? v : [v]; this.conflict = o.onConflict.split(",").map((c) => ident(c.trim())).join(", "); return this;
+  }
   update(v: Record<string, unknown>) { this.op = "update"; this.patch = v; return this; }
   delete() { this.op = "delete"; return this; }
   eq(c: string, v: unknown) { this.where.push(`${ident(c)} = ${this.p(v)}`); return this; }
   lt(c: string, v: unknown) { this.where.push(`${ident(c)} < ${this.p(v)}`); return this; }
+  lte(c: string, v: unknown) { this.where.push(`${ident(c)} <= ${this.p(v)}`); return this; }
+  gte(c: string, v: unknown) { this.where.push(`${ident(c)} >= ${this.p(v)}`); return this; }
+  is(c: string, v: null) { if (v !== null) throw new Error("fake-supabase: is() supports null only"); this.where.push(`${ident(c)} is null`); return this; }
   in(c: string, v: unknown[]) { this.where.push(`${ident(c)} = any(${this.pa(v)})`); return this; }
   /** PostgREST or-filter subset: col.eq.v, col.lt.v, col.in.(a,b), and(...) groups. */
   or(expr: string) {
@@ -95,6 +103,7 @@ class Query implements PromiseLike<Res> {
     const cond = (s: string): string => {
       const g = s.match(/^and\((.*)\)$/);
       if (g) return `(${parts(g[1]).map(cond).join(" and ")})`;
+      if (/^[a-z_]+\.is\.null$/.test(s)) return `${ident(s.split(".")[0])} is null`;
       const m = s.match(/^([a-z_]+)\.(eq|lt|in|ilike)\.(.*)$/);
       if (!m) throw new Error(`fake-supabase: unsupported or() term "${s}"`);
       if (m[2] === "in") return `${ident(m[1])} = any(${this.pa(m[3].replace(/^\(|\)$/g, "").split(","))})`;
@@ -121,7 +130,7 @@ class Query implements PromiseLike<Res> {
       case "insert": {
         const keys = Object.keys(this.payload[0]);
         const values = this.payload.map((r) => `(${keys.map((k) => this.p(r[k])).join(", ")})`).join(", ");
-        return `insert into ${t} (${keys.map(ident).join(", ")}) values ${values}${ret}`;
+        return `insert into ${t} (${keys.map(ident).join(", ")}) values ${values}${this.conflict ? ` on conflict (${this.conflict}) do nothing` : ""}${ret}`;
       }
       case "update": {
         const sets = Object.entries(this.patch).map(([k, v]) => `${ident(k)} = ${this.p(v)}`).join(", ");
