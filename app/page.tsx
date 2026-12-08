@@ -46,8 +46,8 @@ export default function Landing() {
             <h1 className="max-w-xl text-[40px] font-semibold leading-[1.08] tracking-[-0.025em] text-fg sm:text-[52px]">Evaluate evidence, not just resumes.</h1>
             <p className="mt-5 max-w-lg text-lg leading-relaxed text-fg-2">An evidence-first recruitment and talent assessment platform for companies and educational institutions.</p>
             <div className="mt-8 flex flex-wrap gap-3">
-              <Link href="/demo" className="btn btn-primary px-5 py-2.5 text-[15px]">Explore demo</Link>
-              <Link href="/login" className="btn px-5 py-2.5 text-[15px]">Sign in</Link>
+              <Link href="/guest" className="btn btn-primary px-5 py-2.5 text-[15px]">Launch workspace</Link>
+              <Link href="/demo" className="btn px-5 py-2.5 text-[15px]">Explore demo</Link>
             </div>
             <p className="mt-5 text-sm text-muted">Candidates never sign up. The demo uses synthetic data and needs no account.</p>
           </div>
