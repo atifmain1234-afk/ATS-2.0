@@ -3,9 +3,11 @@ import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { membershipRole } from "@/lib/auth/session";
 import { can } from "@/lib/auth/permissions";
+import { describeEvent, type AuditRow } from "@/lib/recruitment/activity";
+import { PageHeader } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Audit history · ATS 2.0" };
+export const metadata = { title: "Audit history" };
 
 const LABEL: Record<string, string> = {
   vacancies: "Vacancy", rubric_versions: "Rubric version", candidates: "Candidate", candidate_documents: "Resume document", applications: "Application",
@@ -24,22 +26,27 @@ export default async function Audit({ params, searchParams }: { params: Promise<
   if (ev.error || members.error) throw new Error(`Could not load audit history: ${(ev.error ?? members.error)!.message}`);
   const who = new Map((members.data ?? []).map((m) => [m.user_id, m.email as string | null]));
   const rows = ev.data ?? [];
+  const label = (e: AuditRow) => describeEvent(e);
   return (
-    <section className="panel p-5" aria-labelledby="audit">
-      <h2 id="audit" className="text-sm font-semibold text-fg">Audit history</h2>
-      <p className="mt-1 text-xs text-subtle">Recorded by the database for every change, including direct API calls. Owners and admins only. Entries hold identifiers and states, not candidate personal data.</p>
-      <ul className="mt-3 divide-y divide-line text-sm">
-        {rows.map((e) => (
-          <li key={e.id} className="flex flex-wrap gap-3 py-2">
-            <span className="w-44 shrink-0 text-xs text-subtle">{new Date(e.at).toLocaleString()}</span>
-            <span className="text-fg">{LABEL[e.entity] ?? e.entity} · {e.action}</span>
-            <span className="flex-1 truncate font-mono text-[11px] text-subtle">{Object.entries(e.detail as Record<string, unknown>).filter(([, v]) => v !== null && v !== undefined).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join("|") : String(v)}`).join(" ")}</span>
-            <span className="text-xs text-muted">{e.actor ? who.get(e.actor) ?? "Former member" : "System"}</span>
-          </li>
-        ))}
-        {rows.length === 0 && <li className="py-3 text-subtle">No events{Number.isFinite(before) ? " before this point" : " yet"}.</li>}
-      </ul>
-      {rows.length === 50 && <Link className="btn mt-4" href={`?before=${rows[rows.length - 1].id}`}>Older</Link>}
-    </section>
+    <div className="space-y-6">
+      <PageHeader title="Audit history" description="Recorded by the database for every change, including direct API calls. Entries hold identifiers and states, not candidate personal data. Visible to owners and admins." />
+      <div className="panel overflow-x-auto">
+        <table className="tbl">
+          <thead><tr><th>When</th><th>What happened</th><th>Who</th><th>Details</th></tr></thead>
+          <tbody>
+            {rows.map((e) => (
+              <tr key={e.id}>
+                <td className="whitespace-nowrap text-fg-2">{new Date(e.at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</td>
+                <td className="text-fg">{label(e as AuditRow)}</td>
+                <td className="text-fg-2">{e.actor ? who.get(e.actor) ?? "Former member" : "System"}</td>
+                <td><details className="text-muted"><summary className="cursor-pointer">Show</summary><pre className="mt-1 max-w-md overflow-x-auto whitespace-pre-wrap font-mono text-xs">{JSON.stringify({ entity: LABEL[e.entity] ?? e.entity, id: e.entity_id, ...(e.detail as object) }, null, 1)}</pre></details></td>
+              </tr>
+            ))}
+            {rows.length === 0 && <tr><td colSpan={4} className="py-6 text-center text-muted">No events{Number.isFinite(before) ? " before this point" : " yet"}.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {rows.length === 50 && <Link className="btn" href={`?before=${rows[rows.length - 1].id}`}>Older events</Link>}
+    </div>
   );
 }

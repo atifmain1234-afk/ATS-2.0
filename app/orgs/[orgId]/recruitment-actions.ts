@@ -7,7 +7,7 @@ import { toUserError, type ActionResult } from "@/lib/auth/action-result";
 import { PRESET_IDS, parseJD, presetRubric } from "@/lib/rubrics";
 import { KNOWN_SKILLS, parseRubricInput } from "@/lib/recruitment/rubric-input";
 import { can } from "@/lib/auth/permissions";
-import { applyCorrection, evaluateApplication, MAX_RESUME_BYTES, processDocument, registerDocuments, type ProcessOutcome, type Registered } from "@/lib/recruitment/service";
+import { applyCorrection, evaluateApplication, MAX_RESUME_BYTES, registerDocuments, type Registered } from "@/lib/recruitment/service";
 import { DECISION_KINDS } from "@/lib/recruitment/labels";
 import { requeueApplication, requeueVacancy, runQueue } from "@/lib/recruitment/pipeline";
 import { after } from "next/server";
@@ -109,17 +109,6 @@ export async function registerUploads(orgId: string, vacancyId: string, files: u
   }
 }
 
-/** Step 3: process an uploaded file on the server (validate, extract, deduplicate, evaluate). */
-export async function processUpload(orgId: string, docId: string): Promise<ProcessOutcome> {
-  if (!Id.safeParse(docId).success) return { status: "failed", message: "Unknown document." };
-  try {
-    const { supabase, user } = await authorize(orgId, "candidates.upload");
-    return await processDocument(supabase, user.id, orgId, docId);
-  } catch (e) {
-    return { status: "failed", message: toUserError(e, "processUpload") };
-  }
-}
-
 export async function refreshVacancy(orgId: string, vacancyId: string) {
   if (!Id.safeParse(vacancyId).success) return;
   await authorize(orgId, "org.view");
@@ -128,47 +117,12 @@ export async function refreshVacancy(orgId: string, vacancyId: string) {
 
 // ---------------------------------------------------------------- evaluation
 
-export async function evaluateVacancy(orgId: string, vacancyId: string, _: ActionResult, __: FormData): Promise<ActionResult> {
-  if (!Id.safeParse(vacancyId).success) return { error: "Unknown vacancy." };
-  let created = 0, total = 0;
-  try {
-    const { supabase, user } = await authorize(orgId, "evaluations.run");
-    const { data, error } = await supabase.from("applications").select("id").eq("vacancy_id", vacancyId).eq("organization_id", orgId).limit(500);
-    if (error) throw error;
-    for (const a of data ?? []) {
-      const r = await evaluateApplication(supabase, user.id, a.id);
-      total++;
-      if ("created" in r && r.created) created++;
-    }
-  } catch (e) {
-    return { error: toUserError(e, "evaluateVacancy") };
-  }
-  revalidatePath(vacancyPath(orgId, vacancyId), "layout");
-  return { message: `${total} candidate(s) evaluated on the current rubric (${created} new result${created === 1 ? "" : "s"}, ${total - created} unchanged).` };
-}
-
 async function applicationContext(orgId: string, applicationId: string, action: Parameters<typeof authorize>[1]) {
   const ctx = await authorize(orgId, action);
   const { data, error } = await ctx.supabase.from("applications").select("id, vacancy_id, candidate_id").eq("id", applicationId).eq("organization_id", orgId).maybeSingle();
   if (error) throw error;
   if (!data) throw Object.assign(new Error("Candidate not found in this organization."), { name: "AuthzError" });
   return { ...ctx, app: data as { id: string; vacancy_id: string; candidate_id: string } };
-}
-
-export async function evaluateOne(orgId: string, applicationId: string, _: ActionResult, __: FormData): Promise<ActionResult> {
-  if (!Id.safeParse(applicationId).success) return { error: "Unknown candidate." };
-  let msg = "";
-  let vacancyId = "";
-  try {
-    const { supabase, app, user } = await applicationContext(orgId, applicationId, "evaluations.run");
-    vacancyId = app.vacancy_id;
-    const r = await evaluateApplication(supabase, user.id, applicationId);
-    msg = "skipped" in r ? "This vacancy has no rubric yet." : r.created ? "Evaluated on the current rubric." : "Nothing changed since the last evaluation.";
-  } catch (e) {
-    return { error: toUserError(e, "evaluateOne") };
-  }
-  revalidatePath(vacancyPath(orgId, vacancyId), "layout");
-  return { message: msg };
 }
 
 const Lines = (max: number) => z.string().max(4000).transform((s) => s.split("\n").map((l) => l.trim()).filter(Boolean)).pipe(z.array(z.string().max(200, "Keep each line under 200 characters.")).max(max));

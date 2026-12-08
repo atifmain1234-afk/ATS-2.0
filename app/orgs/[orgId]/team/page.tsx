@@ -5,12 +5,13 @@ import { ROLE_LABEL, can, invitableRoles, isRole, memberControls, type Role } fr
 import { changeMemberRole, createInvite, deleteOrganization, removeMember, renameOrganization, revokeInvite } from "../../actions";
 import ActionForm, { Submit } from "@/components/auth/ActionForm";
 import { Field } from "@/components/auth/Field";
+import { PageHeader } from "@/components/ui";
 
 // Auth state and configuration are per request; never prerender.
 export const dynamic = "force-dynamic";
 
 
-export const metadata = { title: "Team and settings · ATS 2.0" };
+export const metadata = { title: "Team and settings" };
 
 type Member = { user_id: string; role: string; email: string | null; created_at: string };
 type Invite = { id: string; role: string; email: string | null; created_at: string; expires_at: string; used_at: string | null; status: "open" | "used" | "expired" };
@@ -42,8 +43,9 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
 
   return (
     <div className="space-y-6">
+      <PageHeader title="Team and settings" description="Members, roles, invitations and organization settings." />
       <section className="panel p-5" aria-labelledby="members">
-        <h2 id="members" className="text-sm font-semibold text-fg">Members ({members?.length ?? 0})</h2>
+        <h2 id="members" className="text-[15px] font-semibold text-fg">Members ({members?.length ?? 0})</h2>
         <ul className="mt-3 divide-y divide-line">
           {((members ?? []) as Member[]).map((m) => {
             const mRole = isRole(m.role) ? m.role : ("viewer" as Role);
@@ -51,7 +53,7 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
             const controls = memberControls(role, mRole, self, ownerCount);
             return (
               <li key={m.user_id} className="flex flex-wrap items-center gap-3 py-3 text-sm">
-                <span className="min-w-0 flex-1 truncate text-fg">{m.email ?? "Unknown email"}{self && <span className="ml-2 text-xs text-subtle">(you)</span>}</span>
+                <span className="min-w-0 flex-1 truncate text-fg">{m.email ?? "Unknown email"}{self && <span className="ml-2 text-sm text-muted">(you)</span>}</span>
                 {controls.roleOptions.length > 0 ? (
                   <ActionForm action={changeMemberRole.bind(null, orgId, m.user_id)} inline className="flex items-center gap-2">
                     <select name="role" defaultValue={mRole} aria-label={`Role for ${m.email ?? "member"}`} className="rounded-lg border border-line-strong bg-surface px-2 py-1.5 text-sm text-fg">
@@ -60,7 +62,7 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
                     <Submit>Change role</Submit>
                   </ActionForm>
                 ) : <span className="rounded-md border border-line-strong px-2 py-0.5 text-xs text-fg-2">{ROLE_LABEL[mRole]}</span>}
-                {controls.note && <span className="basis-full text-xs text-subtle">{controls.note}</span>}
+                {controls.note && <span className="basis-full text-sm text-muted">{controls.note}</span>}
                 {controls.removable && (
                   <ActionForm action={removeMember.bind(null, orgId, m.user_id)} inline>
                     <Submit variant="danger">{self ? "Leave" : "Remove"}</Submit>
@@ -74,8 +76,8 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
 
       {invitable.length > 0 && (
         <section className="panel p-5" aria-labelledby="invite">
-          <h2 id="invite" className="text-sm font-semibold text-fg">Invite a colleague</h2>
-          <p className="mt-1 text-xs text-subtle">Creates a single-use link. Share it privately. Only a hash of the token is stored, so the link is shown once.</p>
+          <h2 id="invite" className="text-[15px] font-semibold text-fg">Invite a colleague</h2>
+          <p className="mt-1 text-sm text-muted">Creates a single-use link. Share it privately. Only a hash of the token is stored, so the link is shown once.</p>
           <div className="mt-4">
             <ActionForm action={createInvite.bind(null, orgId)}>
               <div className="grid gap-3 sm:grid-cols-3">
@@ -109,7 +111,7 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
 
       {can(role, "org.rename") && (
         <section className="panel p-5" aria-labelledby="settings">
-          <h2 id="settings" className="text-sm font-semibold text-fg">Settings</h2>
+          <h2 id="settings" className="text-[15px] font-semibold text-fg">Settings</h2>
           <div className="mt-3 max-w-md">
             <ActionForm action={renameOrganization.bind(null, orgId)}>
               <Field label="Organization name" name="name" defaultValue={org.name} required minLength={2} maxLength={80} />
@@ -121,7 +123,7 @@ export default async function TeamPage({ params }: { params: Promise<{ orgId: st
 
       {can(role, "org.delete") && (
         <section className="panel border-bad/40 p-5" aria-labelledby="danger">
-          <h2 id="danger" className="text-sm font-semibold text-bad">Delete organization</h2>
+          <h2 id="danger" className="text-[15px] font-semibold text-bad">Delete organization</h2>
           <p className="mt-1 text-xs text-muted">Removes the organization and every membership and invitation in it. This cannot be undone.</p>
           <div className="mt-3 max-w-md">
             <ActionForm action={deleteOrganization.bind(null, orgId)}>

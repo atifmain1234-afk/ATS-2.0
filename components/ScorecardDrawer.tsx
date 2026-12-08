@@ -157,16 +157,11 @@ export default function ScorecardDrawer(props: {
               <div className="panel p-4"><ClaimTable claims={c.claims} sample={c.sample} /></div>
             </section>
 
-            <section className="grid gap-4 sm:grid-cols-2">
-              <div className="panel p-4">
-                <h3 className="label mb-2">AI-assistance observations</h3>
-                {c.aiIndicators.length ? <ul className="space-y-2 text-sm text-fg-2">{c.aiIndicators.map((a) => <li key={a}>· {a}</li>)}</ul> : <p className="text-sm text-subtle">Nothing observable.</p>}
-                <p className="mt-3 text-xs text-subtle">Context only. No AI percentage is computed and no points are deducted. AI-assisted work is not penalised.</p>
-              </div>
+            <section className="grid gap-4">
               <div className="panel p-4">
                 <h3 className="label mb-2">Resume extraction</h3>
                 <div className="flex flex-wrap gap-1.5">{c.skills.map((s) => <Chip key={s} tone={c.evidencedSkills.includes(s) ? "ok" : "neutral"}>{s}</Chip>)}</div>
-                <p className="mt-2 text-xs text-subtle">Green: also found in code. Grey: claimed only. {c.pages ? `${c.pages} page(s) parsed.` : ""}</p>
+                <p className="mt-2 text-xs text-subtle">Green: also shown in repository code. Grey: stated in the resume only. {c.pages ? `${c.pages} page(s) parsed.` : ""}</p>
                 {c.parseWarnings.map((w) => <p key={w} className="mt-2 text-xs text-warn">{w}</p>)}
                 <dl className="mt-3 space-y-1 text-xs text-muted">
                   {c.profile.email && <div><dt className="inline text-subtle">Email: </dt><dd className="inline">{c.profile.email}</dd></div>}

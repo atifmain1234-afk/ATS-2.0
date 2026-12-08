@@ -12,7 +12,7 @@ import { AuthShell, SetupNotice } from "@/components/auth/Shell";
 export const dynamic = "force-dynamic";
 
 
-export const metadata = { title: "Invitation · ATS 2.0", referrer: "no-referrer" };
+export const metadata = { title: "Invitation", referrer: "no-referrer" };
 
 export default async function InvitePage({ params }: { params: Promise<{ token: string }> }) {
   if (!authConfigured()) return <SetupNotice />;

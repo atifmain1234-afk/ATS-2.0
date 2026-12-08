@@ -10,10 +10,13 @@ export const DOC_STATUS_LABEL: Record<string, string> = {
 };
 
 export const DOC_STATUS_TONE: Record<string, string> = {
-  awaiting_upload: "text-warn", processing: "text-info", parsed: "text-ok", needs_review: "text-warn", failed: "text-bad", duplicate: "text-neutral-400",
+  awaiting_upload: "text-warn", processing: "text-info", parsed: "text-ok", needs_review: "text-warn", failed: "text-bad", duplicate: "text-muted",
 };
 
 /** Corporate and Campus workspaces share one backend; only the words differ. */
 export const vocab = (template: string) => template === "campus"
-  ? { vacancy: "position", vacancies: "Positions and placement drives", candidate: "student or applicant", newVacancy: "New position or drive" }
-  : { vacancy: "vacancy", vacancies: "Vacancies", candidate: "candidate", newVacancy: "New vacancy" };
+  ? { mode: "Campus", vacancy: "position", Vacancy: "Position", vacancies: "Positions and drives", candidate: "student or applicant", candidates: "Students and applicants",
+      newVacancy: "New position or drive", insights: "Placement insights", ranking: "Readiness ranking", score: "Readiness score" }
+  : { mode: "Corporate", vacancy: "vacancy", Vacancy: "Vacancy", vacancies: "Vacancies", candidate: "candidate", candidates: "Candidates",
+      newVacancy: "New vacancy", insights: "Insights", ranking: "Candidate ranking", score: "Assessment score" };
+export type Vocab = ReturnType<typeof vocab>;

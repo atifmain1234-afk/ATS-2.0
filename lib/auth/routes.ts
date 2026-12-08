@@ -1,4 +1,4 @@
-/** Pages that require a signed-in organization member. The public demo at "/" never does. */
+/** Pages that require a signed-in organization member. The landing page "/" and the demo "/demo" never do. */
 const PROTECTED = [/^\/orgs(\/|$)/, /^\/invite(\/|$)/];
 
 export const isProtectedPath = (pathname: string) => PROTECTED.some((r) => r.test(pathname));

@@ -1,5 +1,6 @@
 import "server-only";
 import { notFound } from "next/navigation";
+import type { CriterionResult } from "@/lib/engine/evaluate";
 import type { createClient } from "@/lib/supabase/server";
 import type { PotentialLevel, Rubric } from "@/lib/types";
 import type { StoredEvaluation } from "./service";
@@ -36,6 +37,8 @@ export async function loadVacancy(db: DB, orgId: string, vacancyId: string): Pro
 export interface EvalSummary {
   id: string; application_id: string; rubric_version_id: string; awarded: number; assessable: number;
   normalised: number | null; coverage: number; created_at: string; potential: PotentialLevel; confidence: number;
+  /** Criterion results (for the comparison table), provisional flag and unassessed criteria. */
+  criteria: CriterionResult[]; provisional: boolean; missing: string[];
 }
 
 export interface RankingRow {
@@ -54,7 +57,7 @@ export async function loadRanking(db: DB, vacancyId: string, rubricVersionId: st
   if (!list.length) return [];
   const [cands, evals, docs] = await Promise.all([
     db.from("candidates").select("id, full_name, email").in("id", [...new Set(list.map((a) => a.candidate_id))]),
-    db.from("evaluations").select("id, application_id, rubric_version_id, awarded, assessable, normalised, coverage, created_at, signed, potential:result->>potential, confidence:result->>confidence")
+    db.from("evaluations").select("id, application_id, rubric_version_id, awarded, assessable, normalised, coverage, created_at, signed, potential:result->>potential, confidence:result->>confidence, criteria:result->criteria, provisional:result->provisional, missing:result->missingCriteria")
       .eq("vacancy_id", vacancyId).order("created_at", { ascending: false }).limit(5000),
     db.from("candidate_documents").select("id, status").in("id", list.map((a) => a.document_id).filter(Boolean)),
   ]);
@@ -67,7 +70,9 @@ export async function loadRanking(db: DB, vacancyId: string, rubricVersionId: st
     if (!e.signed) continue; // only results recorded through the signed, validated path count
     anyEval.add(e.application_id);
     if (e.rubric_version_id === rubricVersionId && !latest.has(e.application_id)) {
-      latest.set(e.application_id, { ...e, awarded: Number(e.awarded), normalised: e.normalised === null ? null : Number(e.normalised), confidence: Number(e.confidence) });
+      const criteria = Array.isArray(e.criteria) ? e.criteria : [];
+      latest.set(e.application_id, { ...e, awarded: Number(e.awarded), normalised: e.normalised === null ? null : Number(e.normalised), confidence: Number(e.confidence),
+        criteria, provisional: typeof e.provisional === "boolean" ? e.provisional : criteria.some((c) => c.status !== "scored"), missing: Array.isArray(e.missing) ? e.missing : criteria.filter((c) => c.status !== "scored").map((c) => c.label) });
     }
   }
   const rows = list.map((a): RankingRow => ({

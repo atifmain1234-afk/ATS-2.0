@@ -4,7 +4,7 @@ import { GeistMono } from "geist/font/mono";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "ATS 2.0", template: "%s · ATS 2.0" },
+  title: { default: "ATS 2.0", template: "%s" },
   description: "Evidence-first recruitment and talent assessment for companies and educational institutions.",
 };
 

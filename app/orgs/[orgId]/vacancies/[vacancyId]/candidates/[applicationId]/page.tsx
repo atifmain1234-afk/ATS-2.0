@@ -1,41 +1,54 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { FileText } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
 import { membershipRole, UUID_RE } from "@/lib/auth/session";
 import { can } from "@/lib/auth/permissions";
 import { loadVacancy } from "@/lib/recruitment/queries";
 import { readProfile } from "@/lib/ingest/extract";
-import { DECISION_KINDS, DOC_STATUS_LABEL, DOC_STATUS_TONE, STATUS_LABEL } from "@/lib/recruitment/labels";
+import { DECISION_KINDS, STATUS_LABEL, vocab } from "@/lib/recruitment/labels";
 import type { StoredEvaluation } from "@/lib/recruitment/service";
 import type { CriterionResult, EvidenceRef, RequirementMatch } from "@/lib/engine/evaluate";
 import type { Diagnostic } from "@/lib/pdf/layout";
-import { assessCriterion, correctCandidate, evaluateOne, recordDecision } from "../../../../recruitment-actions";
+import type { ClaimAudit, ClaimStatus } from "@/lib/types";
+import { assessCriterion, correctCandidate, recordDecision } from "../../../../recruitment-actions";
+import { deleteCandidateAction } from "../../../../workflow-actions";
+import { refreshCandidate, updateRepoRelation } from "../../../../pipeline-actions";
 import ActionForm, { Submit } from "@/components/auth/ActionForm";
 import { Field } from "@/components/auth/Field";
-import { LevelBadge, Meter, toneFor } from "@/components/ui";
+import { Badge, CLAIM_HELP, EmptyState, Facts, LevelBadge, StatusPill, type Tone } from "@/components/ui";
+import { AutoRefresh } from "@/components/workspace/AutoRefresh";
 import { rankReason } from "@/lib/engine/compare";
-import { latestVerifications } from "@/lib/forensics/service";
-import { aiInsightAction, deleteCandidateAction, verifyRepoAction } from "../../../../workflow-actions";
-import { StatusPill } from "@/components/ui";
-import type { AiAssessment } from "@/lib/ai-assist";
+import { latestVerifications, relationOf } from "@/lib/forensics/service";
+import { CREDITED, RELATION_LABEL, type ClaimDetail } from "@/lib/claims";
+import { STAGE_LABEL, ACTIVE, type Stage } from "@/lib/recruitment/pipeline";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Scorecard · ATS 2.0" };
+export const metadata = { title: "Candidate" };
 
-const STATUS_CHIP: Record<CriterionResult["status"], string> = {
-  scored: "border-ok/40 text-ok", not_available: "border-line-strong text-muted", pending: "border-warn/40 text-warn",
-};
-const REQ_LABEL: Record<RequirementMatch["status"], string> = {
-  evidenced_in_code: "Evidenced in code", stated: "Stated in resume", manual: "Entered by a recruiter", not_found: "Not found", unreadable: "Unknown (no readable text)",
+const TABS = [["overview", "Overview"], ["evidence", "Evidence"], ["assessment", "Assessment"], ["resume", "Resume"], ["activity", "Activity"]] as const;
+type Tab = (typeof TABS)[number][0];
+
+const CRIT_STATUS: Record<CriterionResult["status"], [string, Tone]> = { scored: ["Assessed", "ok"], pending: ["Pending", "accent"], not_available: ["Not available", "dim"] };
+const REQ_LABEL: Record<RequirementMatch["status"], [string, Tone]> = {
+  evidenced_in_code: ["Shown in the candidate's code", "ok"], stated: ["Stated in the resume", "neutral"], manual: ["Added by a recruiter", "neutral"],
+  not_found: ["Not detected in the available material", "dim"], unreadable: ["Unable to assess (no readable text)", "dim"],
 };
 
-function Evidence({ e }: { e: EvidenceRef }) {
+function Source({ e }: { e: EvidenceRef }) {
   const where = e.source === "resume" ? (e.page ? `Page ${e.page}` : "Resume") : e.source === "manual" ? "Manual entry" : e.source === "reviewer" ? "Reviewer" : "Code";
-  return <li><span className="mr-2 rounded border border-line-strong px-1.5 py-px font-mono text-[10px] text-muted">{where}</span><span className="text-fg-2">{e.text}</span></li>;
+  return <li className="flex gap-2"><span className="shrink-0 text-muted">{where}</span><span className="text-fg-2">{e.text}</span></li>;
 }
 
-export default async function Scorecard({ params }: { params: Promise<{ orgId: string; vacancyId: string; applicationId: string }> }) {
+type Insight = { model: string; created_at: string; validation: Record<string, number | string | null>; output: {
+  summary?: string; strengths?: { text: string; quote: string | null }[]; experience?: { text: string; quote: string | null }[]; verify?: string[]; missing?: string[];
+  concerns?: string[]; questions?: { q: string; anchor: string }[];
+} };
+
+export default async function CandidatePage({ params, searchParams }: { params: Promise<{ orgId: string; vacancyId: string; applicationId: string }>; searchParams: Promise<{ tab?: string }> }) {
   const { orgId, vacancyId, applicationId } = await params;
+  const wanted = (await searchParams).tab;
+  const tab: Tab = TABS.find(([k]) => k === wanted)?.[0] ?? "overview";
   if (!UUID_RE.test(applicationId)) notFound();
   const supabase = await createClient();
   const [role, vac, appRes] = await Promise.all([
@@ -46,7 +59,7 @@ export default async function Scorecard({ params }: { params: Promise<{ orgId: s
   const app = appRes.data;
   if (!app) notFound();
 
-  const [cand, doc, evals, versions, decisions, members, reports, insight] = await Promise.all([
+  const [cand, doc, evals, versions, decisions, members, reports, insight, job] = await Promise.all([
     supabase.from("candidates").select("full_name, email, phone, profile, corrected_at").eq("id", app.candidate_id).single(),
     app.document_id ? supabase.from("candidate_documents").select("id, file_name, status, pages, page_texts, diagnostics, error").eq("id", app.document_id).single() : Promise.resolve({ data: null, error: null }),
     supabase.from("evaluations").select("id, rubric_version_id, created_at, created_by, awarded, assessable, normalised, coverage, engine_version, signed").eq("application_id", applicationId).order("created_at", { ascending: false }).limit(50),
@@ -55,9 +68,10 @@ export default async function Scorecard({ params }: { params: Promise<{ orgId: s
     supabase.from("organization_members").select("user_id, email").eq("organization_id", orgId),
     latestVerifications(supabase, app.candidate_id),
     supabase.from("ai_insights").select("model, output, validation, created_at").eq("application_id", applicationId).eq("kind", "assessment").order("created_at", { ascending: false }).limit(1).maybeSingle(),
+    supabase.from("processing_jobs").select("stage, message, verify_state, notes_state").eq("application_id", applicationId).maybeSingle(),
   ]);
-  for (const r of [cand, doc, evals, versions, decisions, members, insight]) if (r.error) throw new Error(`Could not load scorecard: ${r.error.message}`);
-  const ai = insight.data as { model: string; output: Omit<AiAssessment, "requirements"> & { requirements: AiAssessment["requirements"] }; validation: Record<string, number>; created_at: string } | null;
+  for (const r of [cand, doc, evals, versions, decisions, members, insight, job]) if (r.error) throw new Error(`Could not load candidate: ${r.error.message}`);
+  const ai = insight.data as Insight | null;
   const c = cand.data!;
   const profile = readProfile(c.profile);
   const d = doc.data as { id: string; file_name: string; status: string; pages: number | null; page_texts: string[] | null; diagnostics: Diagnostic[]; error: string | null } | null;
@@ -70,69 +84,265 @@ export default async function Scorecard({ params }: { params: Promise<{ orgId: s
     if (r.error) throw new Error(`Could not load evaluation: ${r.error.message}`);
     ev = r.data.result as StoredEvaluation;
   }
+  const stage = (job.data?.stage ?? null) as Stage | null;
+  const processing = !!stage && ACTIVE.includes(stage);
+  const v = vocab(vac.template);
   const base = `/orgs/${orgId}/vacancies/${vacancyId}`;
-  const input = "rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg";
+  const self = `${base}/candidates/${applicationId}`;
+  const missing = ev ? (ev.missingCriteria ?? ev.criteria.filter((x) => x.status !== "scored").map((x) => x.label)) : [];
+  const provisional = ev ? (ev.provisional ?? missing.length > 0) : true;
+  const credited = reports.filter((r) => r.status === "completed" && CREDITED.includes(relationOf(r)));
+  const findings = credited.flatMap((r) => r.findings);
+  const tally = (s: ClaimStatus) => findings.filter((f) => f.status === s).length;
+  const unreliableClaims = profile.claimDetails.filter((x: ClaimDetail) => x.unreliable);
+  const fmt = (t: string) => new Date(t).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <p className="label"><Link href={base} className="hover:underline">Candidates</Link> / scorecard</p>
-          <h3 className="mt-1 text-2xl font-semibold text-fg">{c.full_name}</h3>
-          <p className="mt-1 text-sm text-muted">{[c.email, c.phone].filter(Boolean).join(" · ") || "No contact details extracted"}{c.corrected_at ? " · corrected by a recruiter" : ""}</p>
-          <p className="mt-1 text-sm text-muted">Status: <span className="text-fg">{STATUS_LABEL[app.status] ?? app.status}</span></p>
-        </div>
-        {d && (
-          <div className="text-right text-sm">
-            <a className="btn" href={`/orgs/${orgId}/documents/${d.id}`} target="_blank" rel="noreferrer">Open resume (PDF)</a>
-            <p className={`mt-1 text-xs ${DOC_STATUS_TONE[d.status] ?? ""}`}>{DOC_STATUS_LABEL[d.status] ?? d.status}{d.pages ? ` · ${d.pages} page(s)` : ""}</p>
+      <AutoRefresh active={processing} />
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="mb-1 text-sm text-muted"><Link href={base} className="hover:text-fg">{v.ranking}</Link></p>
+          <h2 className="text-[22px] font-semibold tracking-[-0.01em] text-fg">{c.full_name}</h2>
+          <p className="mt-1 text-sm text-muted">{[c.email, c.phone].filter(Boolean).join(", ") || "No contact details found"}{c.corrected_at ? ". Details corrected by a recruiter." : ""}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Badge tone={app.status === "rejected" ? "dim" : app.status === "new" ? "neutral" : "accent"}>{STATUS_LABEL[app.status] ?? app.status}</Badge>
+            {processing ? <Badge tone="accent">{STAGE_LABEL[stage!]}</Badge> : ev ? <Badge tone={provisional ? "warn" : "ok"}>{provisional ? "Assessment incomplete" : "Assessment complete"}</Badge> : null}
+            {stage === "partial" && <Badge tone="warn" title={job.data?.message ?? undefined}>Partially completed</Badge>}
           </div>
-        )}
-      </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {d && <a className="btn" href={`/orgs/${orgId}/documents/${d.id}`} target="_blank" rel="noreferrer"><FileText size={15} aria-hidden="true" />Resume PDF</a>}
+          {can(role, "decisions.write") && <Link className="btn btn-primary" href={`${self}?tab=overview#decision`}>Record decision</Link>}
+        </div>
+      </header>
 
-      {!ev ? (
-        <section className="panel flex flex-wrap items-center justify-between gap-3 p-5">
-          <p className="text-sm text-fg-2">Not evaluated on the current rubric (version {vac.rubric?.version ?? "—"}) yet.</p>
-          {can(role, "evaluations.run") && <ActionForm action={evaluateOne.bind(null, orgId, applicationId)} inline><Submit variant="primary">Evaluate now</Submit></ActionForm>}
+      {ev ? (
+        <section aria-label="Assessment summary" className="grid overflow-hidden rounded-lg border border-line bg-surface sm:grid-cols-[200px_1fr]">
+          <div className="border-b border-line p-5 sm:border-b-0 sm:border-r">
+            <p className="text-sm text-muted">{v.score}</p>
+            <p className="num mt-1 text-4xl font-semibold tracking-tight text-fg">{ev.normalised ?? "-"}</p>
+            <p className="num mt-1 text-sm text-fg-2">{ev.awarded} of {ev.assessable} points, {ev.coverage}% coverage</p>
+            <div className="mt-3"><LevelBadge l={ev.potential} provisional={provisional} /></div>
+          </div>
+          <div className="grid gap-4 p-5 sm:grid-cols-2">
+            <div>
+              <p className="text-sm font-medium text-fg">Not assessed yet</p>
+              {missing.length ? <ul className="mt-1 space-y-0.5 text-sm text-fg-2">{missing.map((m) => <li key={m}>{m}</li>)}</ul> : <p className="mt-1 text-sm text-muted">Every criterion is assessed.</p>}
+              {rankReason(ev) && <p className="mt-2 text-sm text-warn">{rankReason(ev)}</p>}
+            </div>
+            <div>
+              <p className="text-sm font-medium text-fg">Repository evidence</p>
+              {findings.length ? (
+                <p className="mt-1 text-sm text-fg-2">{tally("Supported")} supported, {tally("Partially Supported")} partly supported, {tally("Unable to Verify") + tally("Not Found")} not verified{tally("Contradicted") ? `, ${tally("Contradicted")} conflicting` : ""}.</p>
+              ) : <p className="mt-1 text-sm text-muted">{profile.repos.length ? (reports.length ? "No repository credited as the candidate's own work." : "Repositories are being checked.") : "No repository linked. Not a negative signal."}</p>}
+              <p className="mt-2 text-sm text-muted">Scores support your review. The decision is yours.</p>
+            </div>
+          </div>
         </section>
       ) : (
-        <>
-          <section className="grid gap-4 sm:grid-cols-[auto_1fr]">
-            <div className="panel flex min-w-[190px] flex-col items-center justify-center p-5 text-center">
-              <p className="label">Score</p>
-              <p className="font-mono text-5xl font-semibold text-fg">{ev.normalised ?? "—"}</p>
-              <p className="text-sm font-medium text-fg">on {ev.coverage}% of the rubric</p>
-              <p className="mb-2 text-xs text-subtle">{ev.awarded} of {ev.assessable} assessable points</p>
-              <LevelBadge l={ev.potential} />
-            </div>
-            <div className="panel space-y-3 p-5">
-              <Meter label="Coverage: share of the rubric that could be assessed" value={ev.coverage} tone={toneFor(ev.coverage)} />
-              <Meter label="Evidence confidence" value={ev.confidence} tone={toneFor(ev.confidence)} />
-              {rankReason(ev) && <p className="text-xs text-warn">Not ranked: {rankReason(ev)}</p>}
-              <p className="text-xs text-subtle">Rubric version {ev.rubricVersion} · engine {ev.engineVersion} · signed server result, validated by the database. Criteria without evidence are excluded, never scored zero. Scores inform a human decision; they never make one.</p>
-              {can(role, "evaluations.run") && <ActionForm action={evaluateOne.bind(null, orgId, applicationId)} inline><Submit>Re-evaluate</Submit></ActionForm>}
-            </div>
-          </section>
-          {ev.flags.length > 0 && <ul className="space-y-1 rounded-lg border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn">{ev.flags.map((f) => <li key={f}>{f}</li>)}</ul>}
+        <EmptyState title={processing ? `${STAGE_LABEL[stage!]}…` : "Not assessed on the current criteria yet"}>
+          {processing ? "This page updates by itself when the assessment is ready." : "The assessment runs automatically after upload. If it stopped, retry it from the vacancy page."}
+        </EmptyState>
+      )}
 
-          <section aria-labelledby="crit">
-            <h4 id="crit" className="label mb-2">Criteria, evidence and explanations</h4>
+      <nav aria-label="Candidate sections" className="flex gap-5 overflow-x-auto border-b border-line text-sm">
+        {TABS.map(([k, label]) => (
+          <Link key={k} href={`${self}?tab=${k}`} aria-current={tab === k ? "page" : undefined} scroll={false}
+            className={`-mb-px whitespace-nowrap border-b-2 pb-2.5 pt-1 ${tab === k ? "border-accent font-medium text-fg" : "border-transparent text-muted hover:text-fg"}`}>{label}</Link>
+        ))}
+      </nav>
+
+      {tab === "overview" && (
+        <div className="grid gap-8 xl:grid-cols-[minmax(0,1fr)_380px]">
+          <div className="space-y-8">
+            {ev && ev.flags.length > 0 && (
+              <section aria-labelledby="attn">
+                <h3 id="attn" className="mb-2 text-[15px] font-semibold text-fg">Worth checking</h3>
+                <ul className="panel divide-y divide-line text-sm">{ev.flags.map((f) => <li key={f} className="px-4 py-2.5 text-fg-2">{f}</li>)}</ul>
+              </section>
+            )}
+            {ev && ev.requirements.length > 0 && (
+              <section aria-labelledby="req">
+                <h3 id="req" className="mb-2 text-[15px] font-semibold text-fg">Skills for this {v.vacancy}</h3>
+                <div className="panel overflow-x-auto">
+                  <table className="tbl">
+                    <thead><tr><th>Skill</th><th>Finding</th><th>Source</th></tr></thead>
+                    <tbody>
+                      {ev.requirements.map((m) => (
+                        <tr key={`${m.kind}-${m.skill}`}>
+                          <td className="whitespace-nowrap"><span className="text-fg">{m.skill}</span> <span className="text-muted">{m.kind}</span></td>
+                          <td><Badge tone={REQ_LABEL[m.status][1]}>{REQ_LABEL[m.status][0]}</Badge></td>
+                          <td><ul className="space-y-0.5 text-sm">{m.evidence.map((e, i) => <Source key={i} e={e} />)}</ul></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="mt-2 text-sm text-muted">“Not detected” means the skill was not found in the resume text or credited code. Wording may differ; a recruiter can add it.</p>
+              </section>
+            )}
+            <section aria-labelledby="decision" id="decision" className="scroll-mt-20">
+              <h3 className="mb-2 text-[15px] font-semibold text-fg">Hiring decision</h3>
+              <div className="panel p-5">
+                <p className="text-sm text-muted">The decision belongs to the reviewer. Record it with the reason, based on the evidence.</p>
+                {can(role, "decisions.write") && (
+                  <ActionForm action={recordDecision.bind(null, orgId, applicationId)} className="mt-3 grid max-w-xl gap-3">
+                    <label className="grid gap-1.5 text-sm font-medium text-fg">Decision
+                      <select name="decision" required defaultValue="" className="input w-64 font-normal">
+                        <option value="" disabled>Choose a decision</option>
+                        {DECISION_KINDS.map((k) => <option key={k} value={k}>{STATUS_LABEL[k]}</option>)}
+                      </select>
+                    </label>
+                    <label className="grid gap-1.5 text-sm font-medium text-fg">Reason
+                      <textarea name="reason" required minLength={3} maxLength={2000} rows={3} placeholder="What in the evidence supports this decision?" className="input font-normal" />
+                    </label>
+                    <Submit variant="primary">Record decision</Submit>
+                  </ActionForm>
+                )}
+                {(decisions.data ?? []).length > 0 && (
+                  <ul className="mt-5 divide-y divide-line border-t border-line text-sm">
+                    {(decisions.data ?? []).map((x) => (
+                      <li key={x.id} className="py-2.5">
+                        <p className="text-fg">{STATUS_LABEL[x.previous_status ?? "new"] ?? x.previous_status} to <span className="font-medium">{STATUS_LABEL[x.decision]}</span></p>
+                        <p className="text-fg-2">{x.reason}</p>
+                        <p className="text-muted">{x.decided_by_email ?? "Former member"}, {fmt(x.decided_at)}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+          </div>
+
+          <aside aria-labelledby="ai" className="space-y-3">
+            <h3 id="ai" className="text-[15px] font-semibold text-fg">Reading notes</h3>
+            <p className="text-sm text-muted">Assistive notes from Gemini, written from a resume with contact details removed. They can contain errors and never affect scores or decisions.</p>
+            {!ai ? (
+              <p className="panel px-4 py-5 text-sm text-muted">{job.data?.notes_state === "unavailable" ? "Reading notes are temporarily unavailable. The assessment is complete without them." : job.data?.notes_state === "skipped" ? "Reading notes are not enabled on this deployment." : processing ? "Notes are written after the assessment." : "No notes yet."}</p>
+            ) : (
+              <div className="panel space-y-4 p-4 text-sm">
+                {ai.output.summary && <p className="text-fg">{ai.output.summary}</p>}
+                {[["Strengths", ai.output.strengths], ["Relevant experience", ai.output.experience]].map(([t, xs]) => Array.isArray(xs) && xs.length > 0 && (
+                  <div key={t as string}><p className="font-medium text-fg">{t as string}</p>
+                    <ul className="mt-1 space-y-1.5">{(xs as { text: string; quote: string | null }[]).map((x, i) => <li key={i} className="text-fg-2">{x.text}{x.quote && <span className="block text-muted">“{x.quote}”</span>}</li>)}</ul></div>
+                ))}
+                {[["To verify", ai.output.verify ?? ai.output.concerns], ["Missing information", ai.output.missing]].map(([t, xs]) => Array.isArray(xs) && xs.length > 0 && (
+                  <div key={t as string}><p className="font-medium text-fg">{t as string}</p><ul className="mt-1 list-disc space-y-1 pl-5 text-fg-2">{(xs as string[]).map((x, i) => <li key={i}>{x}</li>)}</ul></div>
+                ))}
+                {ai.output.questions && ai.output.questions.length > 0 && (
+                  <div><p className="font-medium text-fg">Suggested questions</p><ol className="mt-1 list-decimal space-y-1 pl-5 text-fg-2">{ai.output.questions.map((q, i) => <li key={i}>{q.q}</li>)}</ol></div>
+                )}
+                <details className="text-muted"><summary className="cursor-pointer">Technical details</summary>
+                  <p className="mt-1">Model {ai.model}, written {fmt(ai.created_at)}. Items without a matching quote in the resume, or that restated scores, were left out{typeof ai.validation.ungrounded === "number" || typeof ai.validation.quotes === "number" ? ` (${Number(ai.validation.ungrounded ?? 0) + Number(ai.validation.quotes ?? 0) + Number(ai.validation.numbers ?? 0)})` : ""}.</p>
+                </details>
+              </div>
+            )}
+            {can(role, "evaluations.run") && ev && <ActionForm action={refreshCandidate.bind(null, orgId, vacancyId, applicationId, "notes")} inline><Submit>Regenerate notes</Submit></ActionForm>}
+          </aside>
+        </div>
+      )}
+
+      {tab === "evidence" && (
+        <div className="space-y-6">
+          {unreliableClaims.length > 0 && (
+            <section className="rounded-md border border-warn/30 bg-warn/[0.06] px-4 py-3 text-sm">
+              <p className="font-medium text-warn">Claims from pages with an unreliable reading order</p>
+              <p className="text-fg-2">Shown for a human check; they were not verified or scored.</p>
+              <ul className="mt-1 list-disc pl-5 text-fg-2">{unreliableClaims.map((x, i) => <li key={i}>{x.text} (page {x.page})</li>)}</ul>
+            </section>
+          )}
+          {profile.repos.length === 0 ? (
+            <EmptyState title="No repository linked">Project evidence is not assessed. This is not a negative signal; ask for work samples instead, or add a public repository under Resume.</EmptyState>
+          ) : profile.repos.map((url) => {
+            const rep = reports.find((r) => r.repo_url.toLowerCase() === url.toLowerCase());
+            const link = profile.repoLinks.find((l) => l.url.toLowerCase() === url.toLowerCase());
+            const relation = rep ? relationOf(rep) : link?.relation ?? "unclear";
+            const ctx = (rep?.context ?? {}) as { sourceFiles?: number; docFiles?: number; filesInTree?: number; filesInspected?: number; defaultBranch?: string; relationBasis?: string; fork?: boolean; parent?: string | null };
+            const name = url.replace("https://github.com/", "");
+            const count = (s: ClaimStatus) => rep?.findings.filter((f) => f.status === s).length ?? 0;
+            return (
+              <section key={url} className="panel" aria-label={`Repository ${name}`}>
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3">
+                  <div className="min-w-0">
+                    <a href={url} target="_blank" rel="noreferrer noopener" className="font-medium text-fg hover:underline">{name}</a>
+                    <div className="mt-1 flex flex-wrap gap-2">
+                      <Badge tone={!rep ? "accent" : rep.status === "completed" ? "ok" : "dim"}>{!rep ? "Being checked" : rep.status === "completed" ? "Checked" : rep.status === "unavailable" ? "Not found or private" : "Check unavailable"}</Badge>
+                      <Badge tone={CREDITED.includes(relation) ? "neutral" : "dim"}>{RELATION_LABEL[relation]}</Badge>
+                    </div>
+                  </div>
+                  {rep?.status === "completed" && <p className="num text-sm text-muted">{ctx.sourceFiles ?? ctx.filesInspected ?? 0} source and {ctx.docFiles ?? 0} documentation files inspected</p>}
+                </div>
+                <div className="space-y-3 px-4 py-3 text-sm">
+                  <p className="text-fg-2">{ctx.relationBasis ?? link?.basis ?? "The resume does not say how the candidate was involved."} {CREDITED.includes(relation) ? "Repository content shows what exists, not who wrote it." : "Its content is not credited as the candidate's own work."}</p>
+                  {rep?.status !== "completed" && rep?.error && <p className="text-muted">{rep.error} This is not a negative signal.</p>}
+                  {rep?.status === "completed" && (
+                    <>
+                      <p className="text-fg-2">{count("Supported")} supported, {count("Partially Supported")} partly supported, {count("Unable to Verify") + count("Not Found")} not verified{count("Contradicted") ? `, ${count("Contradicted")} conflicting` : ""}.</p>
+                      {rep.findings.length === 0 && <p className="text-muted">No claim in the resume is tied to this repository.</p>}
+                      <ul className="divide-y divide-line rounded-md border border-line">
+                        {rep.findings.map((f: ClaimAudit, i: number) => (
+                          <li key={i}>
+                            <details>
+                              <summary className="flex cursor-pointer items-start gap-3 px-3 py-2.5 hover:bg-sunken/50"><StatusPill s={f.status} /><span className="text-fg">{f.claim}</span></summary>
+                              <div className="space-y-2 border-t border-line bg-canvas/60 px-3 py-3">
+                                <p className="text-fg-2">{f.evidence}</p>
+                                <p className="text-muted">{CLAIM_HELP[f.status]}</p>
+                                {f.parts && <ul className="space-y-1">{f.parts.map((p) => <li key={p.concept} className="flex flex-wrap items-center gap-2"><StatusPill s={p.status} /><span className="text-fg-2">{p.concept}</span>{p.files[0] && <span className="font-mono text-xs text-muted">{p.files[0]}</span>}</li>)}</ul>}
+                                {f.excerpts.map((e, j) => (
+                                  <div key={j} className="rounded-md border border-line bg-surface">
+                                    <a className="block border-b border-line px-2.5 py-1 font-mono text-xs text-muted hover:text-fg" href={`${url}/blob/${rep.commit_sha}/${e.file}#L${e.line}`} target="_blank" rel="noreferrer noopener">{e.file}:{e.line}</a>
+                                    <pre className="overflow-x-auto px-2.5 py-1.5 font-mono text-xs text-fg">{e.text}</pre>
+                                  </div>
+                                ))}
+                                <p className="text-xs text-muted">{f.limitations}</p>
+                              </div>
+                            </details>
+                          </li>
+                        ))}
+                      </ul>
+                      {rep.questions.length > 0 && <div><p className="font-medium text-fg">Interview questions about this work</p><ol className="mt-1 list-decimal space-y-1 pl-5 text-fg-2">{rep.questions.map((q, i) => <li key={i}>{q.q}</li>)}</ol></div>}
+                      <details className="text-muted"><summary className="cursor-pointer">Technical details</summary>
+                        <Facts rows={[["Commit", <a key="c" className="font-mono underline" href={`${url}/tree/${rep.commit_sha}`} target="_blank" rel="noreferrer noopener">{rep.commit_sha?.slice(0, 12)}</a>], ["Branch", ctx.defaultBranch ?? "-"], ["Files in repository", ctx.filesInTree ?? "-"], ["Checked", fmt(rep.created_at)], ...(ctx.fork ? [["Fork of", ctx.parent ?? "another repository"] as [string, string]] : [])]} />
+                      </details>
+                    </>
+                  )}
+                  {can(role, "candidates.upload") && (
+                    <details className="text-sm"><summary className="cursor-pointer text-fg-2">Change how the candidate was involved</summary>
+                      <ActionForm action={updateRepoRelation.bind(null, orgId, vacancyId, applicationId, url)} className="mt-2 flex flex-wrap items-end gap-2">
+                        <select name="relation" defaultValue={relation} className="input w-auto" aria-label="Relationship to the candidate">
+                          {Object.entries(RELATION_LABEL).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                        </select>
+                        <Submit>Save</Submit>
+                      </ActionForm>
+                    </details>
+                  )}
+                </div>
+              </section>
+            );
+          })}
+          {can(role, "evaluations.run") && profile.repos.length > 0 && <ActionForm action={refreshCandidate.bind(null, orgId, vacancyId, applicationId, "evidence")} inline><Submit>Refresh repository evidence</Submit></ActionForm>}
+        </div>
+      )}
+
+      {tab === "assessment" && (
+        <div className="space-y-6">
+          {!ev ? <p className="text-sm text-muted">No assessment on the current criteria yet.</p> : (
             <ul className="panel divide-y divide-line">
               {ev.criteria.map((x) => (
-                <li key={x.id} className="space-y-2 px-4 py-3 text-sm">
+                <li key={x.id} className="space-y-2 px-4 py-3.5 text-sm">
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="flex-1 font-medium text-fg">{x.label}</span>
-                    <span className={`rounded-md border px-2 py-0.5 text-xs ${STATUS_CHIP[x.status]}`}>{x.status === "scored" ? "Scored" : x.status === "pending" ? (x.pending === "integration" ? "Pending integration" : x.pending === "verification" ? "Awaiting repository verification" : "Awaiting reviewer") : "Not available, excluded"}</span>
-                    <span className="font-mono text-fg">{x.points === null ? "—" : x.points}/{x.max}</span>
+                    <Badge tone={CRIT_STATUS[x.status][1]}>{x.status === "pending" && x.pending === "human" ? "Needs a reviewer" : x.status === "pending" ? "Checking evidence" : CRIT_STATUS[x.status][0]}</Badge>
+                    <span className="num w-20 text-right font-medium text-fg">{x.points === null ? "-" : x.points}<span className="text-muted">/{x.max}</span></span>
                   </div>
-                  <p className="text-xs text-muted">{x.explanation}{x.confidence ? ` Confidence: ${x.confidence}.` : ""}</p>
-                  {x.missing && x.status !== "scored" && x.missing !== x.explanation && <p className="text-xs text-subtle">Missing: {x.missing}</p>}
-                  {x.evidence.length > 0 && <ul className="space-y-1 text-xs">{x.evidence.map((e, i) => <Evidence key={i} e={e} />)}</ul>}
+                  <p className="text-fg-2">{x.status === "scored" || !x.missing ? x.explanation : x.missing}</p>
+                  {x.evidence.length > 0 && <details className="text-muted"><summary className="cursor-pointer">Evidence ({x.evidence.length})</summary><ul className="mt-1 space-y-0.5">{x.evidence.map((e, i) => <Source key={i} e={e} />)}</ul></details>}
                   {x.assess === "human" && can(role, "assessments.write") && (
-                    <details className="text-xs"><summary className="cursor-pointer text-fg-2">{x.status === "scored" ? "Change reviewer score" : "Score this criterion"}</summary>
-                      <ActionForm action={assessCriterion.bind(null, orgId, applicationId, x.id)} className="mt-2 grid max-w-lg gap-2">
-                        <label className="grid gap-1 text-muted">Points (0–{x.max})<input name="points" type="number" min={0} max={x.max} step={0.5} required className={`${input} w-28`} /></label>
-                        <label className="grid gap-1 text-muted">What you observed<textarea name="note" required minLength={3} maxLength={2000} rows={2} className={input} /></label>
+                    <details open={x.status !== "scored"}><summary className="cursor-pointer font-medium text-accent">{x.status === "scored" ? "Change reviewer score" : "Score this criterion"}</summary>
+                      <ActionForm action={assessCriterion.bind(null, orgId, applicationId, x.id)} className="mt-2 grid max-w-lg gap-3">
+                        <label className="grid gap-1.5 text-sm font-medium text-fg">Points out of {x.max}<input name="points" type="number" min={0} max={x.max} step={0.5} required className="input w-28 font-normal" /></label>
+                        <label className="grid gap-1.5 text-sm font-medium text-fg">What you observed<textarea name="note" required minLength={3} maxLength={2000} rows={2} className="input font-normal" /></label>
                         <Submit>Save score</Submit>
                       </ActionForm>
                     </details>
@@ -140,182 +350,94 @@ export default async function Scorecard({ params }: { params: Promise<{ orgId: s
                 </li>
               ))}
             </ul>
-          </section>
+          )}
+          {ev && <p className="text-sm text-muted">Criteria version {ev.rubricVersion}. Missing evidence is excluded from the total, never scored zero. Results are signed by the server and validated by the database.</p>}
+          {can(role, "evaluations.run") && <ActionForm action={refreshCandidate.bind(null, orgId, vacancyId, applicationId, "assessment")} inline><Submit>Recalculate assessment</Submit></ActionForm>}
+        </div>
+      )}
 
-          <section className="panel p-5" aria-labelledby="req">
-            <h4 id="req" className="text-sm font-semibold text-fg">Requirements and evidence</h4>
-            {ev.requirements.length === 0 ? <p className="mt-2 text-sm text-subtle">The rubric lists no skills.</p> : (
-              <table className="mt-3 w-full text-sm"><tbody className="divide-y divide-line">
-                {ev.requirements.map((m) => (
-                  <tr key={`${m.kind}-${m.skill}`}>
-                    <td className="py-2 pr-3 text-fg">{m.skill}<span className="ml-2 text-xs text-subtle">{m.kind}</span></td>
-                    <td className={`py-2 pr-3 text-xs ${m.status === "not_found" ? "text-muted" : m.status === "unreadable" ? "text-warn" : "text-ok"}`}>{REQ_LABEL[m.status]}</td>
-                    <td className="py-2 text-xs"><ul className="space-y-1">{m.evidence.map((e, i) => <Evidence key={i} e={e} />)}</ul></td>
-                  </tr>
-                ))}
-              </tbody></table>
+      {tab === "resume" && (
+        <div className="space-y-6">
+          <section className="panel p-5">
+            <h3 className="text-[15px] font-semibold text-fg">Extracted information</h3>
+            <p className="mt-1 text-sm text-muted">Each value shows its source. Corrections are stored as manual entries and update the assessment.</p>
+            <div className="mt-4 grid gap-5 text-sm sm:grid-cols-2">
+              {([["Education", profile.education], ["Experience", profile.experience], ["Certifications", profile.certifications], ["Publications", profile.publications]] as const).map(([label, list]) => (
+                <div key={label}><p className="font-medium text-fg">{label}</p><ul className="mt-1 space-y-1">{list.length ? list.map((x, i) => <Source key={i} e={{ source: x.source, page: x.page, text: x.value }} />) : <li className="text-muted">None found</li>}</ul></div>
+              ))}
+              <div><p className="font-medium text-fg">Skills stated</p><p className="mt-1 text-fg-2">{profile.skills.length ? profile.skills.map((s) => `${s.name}${s.source === "manual" ? " (manual)" : s.page ? ` (p. ${s.page})` : ""}`).join(", ") : "None found"}</p></div>
+              <div><p className="font-medium text-fg">Technical claims</p>
+                {profile.claimDetails.length ? <ul className="mt-1 space-y-1">{profile.claimDetails.filter((x) => x.kind === "implementation").map((x, i) => <li key={i} className="text-fg-2">{x.text}{x.page ? <span className="text-muted"> (p. {x.page})</span> : null}</li>)}</ul> : <p className="mt-1 text-muted">None found</p>}
+              </div>
+            </div>
+            {can(role, "candidates.upload") && (
+              <details className="mt-5 border-t border-line pt-4 text-sm"><summary className="cursor-pointer font-medium text-accent">Correct extracted information</summary>
+                <ActionForm action={correctCandidate.bind(null, orgId, applicationId)} className="mt-3 grid max-w-2xl gap-3">
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <Field label="Full name" name="full_name" defaultValue={c.full_name} required maxLength={120} />
+                    <Field label="Email" name="email" type="email" defaultValue={c.email ?? ""} maxLength={254} />
+                    <Field label="Phone" name="phone" defaultValue={c.phone ?? ""} maxLength={40} />
+                  </div>
+                  <Field label="Skills" hint="Comma-separated, using names from the skills list." name="skills" defaultValue={profile.skills.map((s) => s.name).join(", ")} maxLength={1000} />
+                  <label className="grid gap-1.5 text-sm font-medium text-fg">Education <span className="font-normal text-muted">One per line</span><textarea name="education" rows={3} defaultValue={profile.education.map((x) => x.value).join("\n")} className="input font-normal" /></label>
+                  <label className="grid gap-1.5 text-sm font-medium text-fg">Experience <span className="font-normal text-muted">One per line, for example “Data Analyst, Acme (Jan 2022 – Dec 2023)”</span><textarea name="experience" rows={4} defaultValue={profile.experience.map((x) => x.value).join("\n")} className="input font-normal" /></label>
+                  <label className="grid gap-1.5 text-sm font-medium text-fg">Public GitHub repositories <span className="font-normal text-muted">One per line</span><textarea name="repos" rows={2} defaultValue={profile.repos.join("\n")} className="input font-normal" /></label>
+                  <Submit>Save corrections</Submit>
+                </ActionForm>
+              </details>
             )}
           </section>
-        </>
-      )}
-
-      <section className="panel p-5" aria-labelledby="forensic">
-        <h4 id="forensic" className="text-sm font-semibold text-fg">Repository verification</h4>
-        <p className="mt-1 text-xs text-subtle">Static inspection through the GitHub API, pinned to one commit; code is read as text and never run. Each finding cites files and excerpts that were checked against the snapshot. A private or missing repository is never a negative signal.</p>
-        {profile.repos.length === 0 ? <p className="mt-3 text-sm text-muted">No public repository link. Add one under “Correct extracted information” if the candidate shares one.</p> : (
-          <ul className="mt-3 space-y-4">
-            {profile.repos.map((url) => {
-              const rep = reports.find((r) => r.repo_url.toLowerCase() === url.toLowerCase());
-              return (
-                <li key={url} className="rounded-lg border border-line p-3 text-sm">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <a href={url} target="_blank" rel="noreferrer noopener" className="flex-1 truncate font-mono text-xs text-fg hover:underline">{url}</a>
-                    {rep && <span className="text-xs text-muted">{rep.status === "completed" ? <>commit <a className="font-mono underline" href={`${url}/tree/${rep.commit_sha}`} target="_blank" rel="noreferrer noopener">{rep.commit_sha!.slice(0, 7)}</a> · {String(rep.context.filesInspected ?? 0)} file(s) inspected{rep.context.truncated ? " · large tree sampled" : ""}</> : rep.status === "unavailable" ? "Not accessible (not a negative signal)" : `Failed: ${rep.error}`} · {new Date(rep.created_at).toLocaleString()}</span>}
-                    {can(role, "evaluations.run") && <ActionForm action={verifyRepoAction.bind(null, orgId, applicationId, url)} inline><Submit>{rep ? "Verify again" : "Verify repository"}</Submit></ActionForm>}
-                  </div>
-                  {rep?.status === "completed" && (
-                    <ul className="mt-3 divide-y divide-line">
-                      {rep.findings.length === 0 && <li className="py-2 text-xs text-subtle">No checkable claims were extracted from the resume; skills evidenced in code: {rep.evidenced_skills.join(", ") || "none"}.</li>}
-                      {rep.findings.map((f, i) => (
-                        <li key={i} className="space-y-1 py-2">
-                          <div className="flex items-start gap-2"><StatusPill s={f.status} /><span className="text-fg">{f.claim}</span></div>
-                          <p className="text-xs text-muted">{f.evidence}</p>
-                          {f.parts && <ul className="ml-3 text-xs text-muted">{f.parts.map((p) => <li key={p.concept}>{p.concept}: <span className="text-fg">{p.status}</span>{p.files.length ? ` (${p.files.slice(0, 2).join(", ")})` : ""}</li>)}</ul>}
-                          {f.excerpts.map((e, j) => <pre key={j} className="overflow-x-auto rounded bg-surface p-2 text-[11px] text-fg-2"><a className="underline" href={`${url}/blob/${rep.commit_sha}/${e.file}#L${e.line}`} target="_blank" rel="noreferrer noopener">{e.file}:{e.line}</a>{"\n"}{e.text}</pre>)}
-                          <p className="text-[11px] text-subtle">{f.limitations}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {rep?.status === "completed" && rep.questions.length > 0 && (
-                    <div className="mt-2"><p className="label mb-1">Interview questions from this code</p><ol className="list-decimal space-y-1 pl-5 text-xs text-fg-2">{rep.questions.map((q, i) => <li key={i}>{q.q} <span className="font-mono text-subtle">[{q.anchor}]</span></li>)}</ol></div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
-
-      <section className="panel p-5" aria-labelledby="ai">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h4 id="ai" className="text-sm font-semibold text-fg">AI reading notes <span className="ml-1 rounded border border-warn/40 px-1.5 py-px text-[10px] font-normal text-warn">AI-generated · unverified · not used in scoring</span></h4>
-            <p className="mt-1 text-xs text-subtle">Gemini reads the resume with contact details, name and links removed. Quotes are checked against the resume, claims must be grounded, and the model can never mark a skill as evidenced in code.</p>
-          </div>
-          {can(role, "evaluations.run") && ev && <ActionForm action={aiInsightAction.bind(null, orgId, applicationId)} inline><Submit>{ai ? "Refresh AI notes" : "Generate AI notes"}</Submit></ActionForm>}
+          {d && (
+            <section className="panel p-5">
+              <h3 className="text-[15px] font-semibold text-fg">Document</h3>
+              <p className="mt-1 text-sm text-muted">{d.file_name}{d.pages ? `, ${d.pages} page${d.pages > 1 ? "s" : ""}` : ""}</p>
+              {d.error && <p className="mt-2 text-sm text-bad">{d.error}</p>}
+              {d.diagnostics?.length > 0 && <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-fg-2">{d.diagnostics.map((x, i) => <li key={i}>{x.message}</li>)}</ul>}
+              {(d.page_texts ?? []).map((t, i) => (
+                <details key={i} className="mt-2 text-sm"><summary className="cursor-pointer text-fg-2">Extracted text, page {i + 1}</summary>
+                  <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap rounded-md bg-sunken p-3 text-xs text-fg-2">{t || "(no text on this page)"}</pre></details>
+              ))}
+            </section>
+          )}
         </div>
-        {!ai ? <p className="mt-3 text-sm text-subtle">No AI notes yet.</p> : (
-          <div className="mt-3 space-y-3 text-sm">
-            <p className="text-fg">{ai.output.summary}</p>
-            {ai.output.requirements.length > 0 && <table className="w-full text-xs"><tbody className="divide-y divide-line">{ai.output.requirements.map((r) => (
-              <tr key={r.skill}><td className="py-1.5 pr-3 text-fg">{r.skill}</td><td className="py-1.5 pr-3 text-muted">{r.assessment.replace("_", " ")}</td><td className="py-1.5 text-muted">{r.quote ? <q>{r.quote}</q> : null} {r.note}</td></tr>))}</tbody></table>}
-            {ai.output.concerns.length > 0 && <div><p className="label mb-1">To check</p><ul className="list-disc pl-5 text-xs text-fg-2">{ai.output.concerns.map((c, i) => <li key={i}>{c}</li>)}</ul></div>}
-            {ai.output.questions.length > 0 && <div><p className="label mb-1">Suggested questions</p><ol className="list-decimal pl-5 text-xs text-fg-2">{ai.output.questions.map((q, i) => <li key={i}>{q.q} <span className="font-mono text-subtle">[{q.anchor}]</span></li>)}</ol></div>}
-            <p className="text-[11px] text-subtle">{ai.model} · {new Date(ai.created_at).toLocaleString()} · removed by validation: {Object.entries(ai.validation).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(", ") || "nothing"}</p>
-          </div>
-        )}
-      </section>
+      )}
 
-      <section className="panel p-5" aria-labelledby="dec">
-        <h4 id="dec" className="text-sm font-semibold text-fg">Hiring decision</h4>
-        <p className="mt-1 text-xs text-subtle">Recorded by a person, with a reason. The system never decides.</p>
-        {can(role, "decisions.write") && (
-          <ActionForm action={recordDecision.bind(null, orgId, applicationId)} className="mt-3 grid max-w-xl gap-2">
-            <select name="decision" required defaultValue="" className={`${input} w-60`} aria-label="Decision">
-              <option value="" disabled>Choose a decision…</option>
-              {DECISION_KINDS.map((k) => <option key={k} value={k}>{STATUS_LABEL[k]}</option>)}
-            </select>
-            <textarea name="reason" required minLength={3} maxLength={2000} rows={2} placeholder="Reason, based on the evidence above" aria-label="Reason" className={input} />
-            <Submit variant="primary">Record decision</Submit>
-          </ActionForm>
-        )}
-        {(decisions.data ?? []).length > 0 && (
-          <ul className="mt-4 divide-y divide-line text-sm">
-            {(decisions.data ?? []).map((x) => (
-              <li key={x.id} className="py-2">
-                <p className="text-fg">{STATUS_LABEL[x.previous_status ?? "new"] ?? x.previous_status} → <span className="font-medium text-fg">{STATUS_LABEL[x.decision]}</span></p>
-                <p className="text-xs text-muted">{x.reason}</p>
-                <p className="text-xs text-subtle">{x.decided_by_email ?? "Former member"} · {new Date(x.decided_at).toLocaleString()}</p>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      <section className="panel p-5" aria-labelledby="info">
-        <h4 id="info" className="text-sm font-semibold text-fg">Extracted information</h4>
-        <p className="mt-1 text-xs text-subtle">Deterministic extraction; each value shows its source page. Corrections are stored as manual entries and re-evaluate this candidate.</p>
-        <dl className="mt-3 grid gap-3 text-sm sm:grid-cols-2">
-          {([["Education", profile.education], ["Experience", profile.experience], ["Certifications", profile.certifications], ["Publications", profile.publications], ["Links", profile.links]] as const).map(([label, list]) => (
-            <div key={label}><dt className="label mb-1">{label}</dt><dd><ul className="space-y-1 text-xs">{list.length ? list.map((x, i) => <Evidence key={i} e={{ source: x.source, page: x.page, text: x.value }} />) : <li className="text-subtle">None found</li>}</ul></dd></div>
-          ))}
-          <div><dt className="label mb-1">Skills stated</dt><dd className="text-xs text-fg-2">{profile.skills.length ? profile.skills.map((s) => `${s.name}${s.source === "manual" ? " (manual)" : s.page ? ` (p.${s.page})` : ""}`).join(", ") : "None found"}</dd></div>
-        </dl>
-        {profile.claims.length > 0 && (
-          <div className="mt-4">
-            <p className="label mb-1">Claims to verify</p>
-            <p className="mb-2 text-xs text-warn">Pending integration: repository verification of these claims arrives in Milestone 3. They are not verified and carry no points.</p>
-            <ul className="list-disc space-y-1 pl-5 text-xs text-fg-2">{profile.claims.map((x, i) => <li key={i}>{x}</li>)}</ul>
-          </div>
-        )}
-        {can(role, "candidates.upload") && (
-          <details className="mt-4 text-sm"><summary className="cursor-pointer text-fg">Correct extracted information</summary>
-            <ActionForm action={correctCandidate.bind(null, orgId, applicationId)} className="mt-3 grid max-w-2xl gap-3">
-              <div className="grid gap-3 sm:grid-cols-3">
-                <Field label="Full name" name="full_name" defaultValue={c.full_name} required maxLength={120} />
-                <Field label="Email" name="email" type="email" defaultValue={c.email ?? ""} maxLength={254} />
-                <Field label="Phone" name="phone" defaultValue={c.phone ?? ""} maxLength={40} />
+      {tab === "activity" && (
+        <div className="space-y-6">
+          <section>
+            <h3 className="mb-2 text-[15px] font-semibold text-fg">Assessment history</h3>
+            {(evals.data ?? []).length === 0 ? <p className="text-sm text-muted">No assessments yet.</p> : (
+              <div className="panel overflow-x-auto">
+                <table className="tbl">
+                  <thead><tr><th>Recorded</th><th>Criteria version</th><th className="text-right">Score</th><th className="text-right">Points</th><th className="text-right">Coverage</th><th>By</th></tr></thead>
+                  <tbody>
+                    {(evals.data ?? []).map((e) => (
+                      <tr key={e.id}>
+                        <td className="whitespace-nowrap text-fg-2">{fmt(e.created_at)}</td>
+                        <td>v{vnum.get(e.rubric_version_id) ?? "?"}{e.rubric_version_id === vac.rubric?.id ? "" : <span className="text-muted"> (earlier)</span>}</td>
+                        <td className="num text-right font-medium text-fg">{e.normalised ?? "-"}</td>
+                        <td className="num text-right text-fg-2">{Number(e.awarded)}/{e.assessable}</td>
+                        <td className="num text-right text-fg-2">{e.coverage}%</td>
+                        <td className="text-muted">{who.get(e.created_by) ?? "Former member"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <Field label="Skills (comma-separated, names from the rubric skill list)" name="skills" defaultValue={profile.skills.map((s) => s.name).join(", ")} maxLength={1000} />
-              <label className="grid gap-1 text-xs text-muted">Education (one per line)<textarea name="education" rows={3} defaultValue={profile.education.map((x) => x.value).join("\n")} className={input} /></label>
-              <label className="grid gap-1 text-xs text-muted">Experience (one per line, e.g. “Data Analyst, 2 years”)<textarea name="experience" rows={4} defaultValue={profile.experience.map((x) => x.value).join("\n")} className={input} /></label>
-              <label className="grid gap-1 text-xs text-muted">Public GitHub repositories (one per line)<textarea name="repos" rows={2} defaultValue={profile.repos.join("\n")} className={input} /></label>
-              <Submit>Save corrections</Submit>
-            </ActionForm>
-          </details>
-        )}
-      </section>
-
-      {d && (
-        <section className="panel p-5" aria-labelledby="doc">
-          <h4 id="doc" className="text-sm font-semibold text-fg">Document processing</h4>
-          {d.error && <p className="mt-2 text-sm text-bad">{d.error}</p>}
-          {d.diagnostics?.length > 0 ? <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted">{d.diagnostics.map((x, i) => <li key={i}>{x.message}</li>)}</ul> : <p className="mt-2 text-xs text-subtle">No issues detected.</p>}
-          {(d.page_texts ?? []).map((t, i) => (
-            <details key={i} className="mt-2 text-xs"><summary className="cursor-pointer text-fg-2">Extracted text, page {i + 1}</summary>
-              <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-surface p-3 text-muted">{t || "(no text on this page)"}</pre></details>
-          ))}
-        </section>
+            )}
+          </section>
+          {can(role, "candidates.delete") && (
+            <section className="rounded-lg border border-bad/30 bg-surface p-5">
+              <h3 className="text-[15px] font-semibold text-bad">Delete candidate</h3>
+              <p className="mt-1 max-w-2xl text-sm text-fg-2">Permanently deletes this person from the organization: resume files, extracted data, every application, assessment, reviewer score, decision, repository report and note. The audit history keeps only that a deletion happened.</p>
+              <ActionForm action={deleteCandidateAction.bind(null, orgId, applicationId)} className="mt-3 grid max-w-sm gap-3">
+                <Field label="Type DELETE to confirm" name="confirm" required autoComplete="off" />
+                <Submit variant="danger">Delete permanently</Submit>
+              </ActionForm>
+            </section>
+          )}
+        </div>
       )}
-
-      {(evals.data ?? []).length > 0 && (
-        <section className="panel p-5" aria-labelledby="hist">
-          <h4 id="hist" className="text-sm font-semibold text-fg">Evaluation history</h4>
-          <ul className="mt-3 divide-y divide-line text-sm">
-            {(evals.data ?? []).map((e) => (
-              <li key={e.id} className="flex flex-wrap gap-3 py-2 text-fg-2">
-                <span className="font-mono">v{vnum.get(e.rubric_version_id) ?? "?"}</span>
-                <span className="font-mono">{e.normalised ?? "—"}</span>
-                <span className="text-xs text-subtle">{Number(e.awarded)}/{e.assessable} pts · coverage {e.coverage}% · engine {e.engine_version}{e.signed ? "" : " · unsigned (not used)"}</span>
-                <span className="flex-1 text-right text-xs text-subtle">{who.get(e.created_by) ?? "Former member"} · {new Date(e.created_at).toLocaleString()}{e.rubric_version_id === vac.rubric?.id ? "" : " · older rubric"}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {can(role, "candidates.delete") && (
-        <section className="panel border-bad/40 p-5" aria-labelledby="del">
-          <h4 id="del" className="text-sm font-semibold text-bad">Delete candidate</h4>
-          <p className="mt-1 text-xs text-muted">Permanently deletes this person from the organization: resume files, extracted data, every application, evaluation, reviewer score, decision, forensic report and AI note. The audit log keeps only that a deletion happened and who did it.</p>
-          <ActionForm action={deleteCandidateAction.bind(null, orgId, applicationId)} className="mt-3 grid max-w-sm gap-2">
-            <Field label="Type DELETE to confirm" name="confirm" required autoComplete="off" />
-            <Submit variant="danger">Delete permanently</Submit>
-          </ActionForm>
-        </section>
-      )}
-
     </div>
   );
 }

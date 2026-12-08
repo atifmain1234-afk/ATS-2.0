@@ -10,7 +10,7 @@ import { Field } from "@/components/auth/Field";
 import RubricEditor from "@/components/workspace/RubricEditor";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Rubric · ATS 2.0" };
+export const metadata = { title: "Assessment criteria" };
 
 export default async function RubricPage({ params }: { params: Promise<{ orgId: string; vacancyId: string }> }) {
   const { orgId, vacancyId } = await params;
@@ -23,8 +23,8 @@ export default async function RubricPage({ params }: { params: Promise<{ orgId: 
   return (
     <div className="space-y-6">
       <section className="panel p-5" aria-labelledby="rubric">
-        <h2 id="rubric" className="text-sm font-semibold text-fg">Evaluation rubric {vac.rubric ? `(version ${vac.rubric.version})` : ""}</h2>
-        <p className="mt-1 text-xs text-subtle">Saving creates a new version. Existing evaluations keep the version they were made with; rankings use only the current version.</p>
+        <h2 id="rubric" className="text-[15px] font-semibold text-fg">Assessment criteria {vac.rubric ? <span className="font-normal text-muted">version {vac.rubric.version}</span> : ""}</h2>
+        <p className="mt-1 text-sm text-muted">Weights total 100. Saving creates a new version and re-assesses every candidate on it automatically; earlier results keep their version.</p>
         <div className="mt-4">
           {manage ? (
             <ActionForm action={saveRubric.bind(null, orgId, vacancyId)}>
@@ -37,13 +37,13 @@ export default async function RubricPage({ params }: { params: Promise<{ orgId: 
 
       {(versions.data ?? []).length > 1 && (
         <section className="panel p-5" aria-labelledby="history">
-          <h2 id="history" className="text-sm font-semibold text-fg">Version history</h2>
+          <h2 id="history" className="text-[15px] font-semibold text-fg">Version history</h2>
           <ul className="mt-3 divide-y divide-line text-sm">
             {(versions.data ?? []).map((v) => (
               <li key={v.id} className="flex flex-wrap gap-3 py-2 text-fg-2">
-                <span className="font-mono">v{v.version}</span>
-                <span className="flex-1">{(v.rubric as { items: { label: string; max: number }[] }).items.map((i) => `${i.label} ${i.max}`).join(" · ")}</span>
-                <span className="text-xs text-subtle">{new Date(v.created_at).toLocaleString()}</span>
+                <span className="num font-medium text-fg">v{v.version}</span>
+                <span className="flex-1">{(v.rubric as { items: { label: string; max: number }[] }).items.map((i) => `${i.label} ${i.max}`).join(", ")}</span>
+                <span className="text-muted">{new Date(v.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</span>
               </li>
             ))}
           </ul>
@@ -52,15 +52,15 @@ export default async function RubricPage({ params }: { params: Promise<{ orgId: 
 
       {manage && (
         <section className="panel p-5" aria-labelledby="details">
-          <h2 id="details" className="text-sm font-semibold text-fg">Details</h2>
+          <h2 id="details" className="text-[15px] font-semibold text-fg">Details</h2>
           <div className="mt-3">
             <ActionForm action={updateVacancy.bind(null, orgId, vacancyId)}>
               <Field label="Title" name="title" defaultValue={vac.title} required minLength={2} maxLength={120} />
-              <label className="grid gap-1 text-xs text-muted">Description
-                <textarea name="description" rows={6} maxLength={20000} defaultValue={vac.description} className="rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg" />
+              <label className="grid gap-1.5 text-sm font-medium text-fg">Description
+                <textarea name="description" rows={6} maxLength={20000} defaultValue={vac.description} className="input font-normal" />
               </label>
-              <label className="grid max-w-xs gap-1 text-xs text-muted">Status
-                <select name="status" defaultValue={vac.status} className="rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-fg">
+              <label className="grid max-w-xs gap-1.5 text-sm font-medium text-fg">Status
+                <select name="status" defaultValue={vac.status} className="input font-normal">
                   <option value="open">Open</option><option value="archived">Archived (no new uploads)</option>
                 </select>
               </label>

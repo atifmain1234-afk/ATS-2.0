@@ -47,6 +47,8 @@ function selectList(cols: string): string {
     if (m) { alias = m[1]; expr = m[2]; }
     const jp = expr.match(/^([a-z_][a-z0-9_]*)->>([a-zA-Z_][a-zA-Z0-9_]*)$/);
     if (jp) return `${ident(jp[1])}->>'${jp[2]}' as "${alias ?? jp[2]}"`;
+    const jo = expr.match(/^([a-z_][a-z0-9_]*)->([a-zA-Z_][a-zA-Z0-9_]*)$/);
+    if (jo) return `${ident(jo[1])}->'${jo[2]}' as "${alias ?? jo[2]}"`;
     if (expr.includes("(")) throw new Error(`fake-supabase: embedded resources are not supported ("${c}")`);
     return alias ? `${ident(expr)} as "${alias}"` : ident(expr);
   }).join(", ");
