@@ -94,7 +94,7 @@ anything. Storage bucket `resumes`: private, 5 MB, `application/pdf`; files remo
 
 ## Gemini assistance (`lib/ai.ts`, `lib/ai-assist.ts`, `lib/recruitment/insights-service.ts`)
 
-- Default model `gemini-3.5-flash-lite` (`GEMINI_MODEL` overrides), 12 s timeout, one retry on 429/5xx.
+- Default model `gemini-3.5-flash-lite` (`GEMINI_MODEL` overrides), 25 s timeout, one retry on 429/5xx.
 - Data minimisation: name, email, phone and every link are redacted before sending.
 - Output is Zod-validated; quotes must occur verbatim in the sent text, claims must be grounded, question
   anchors must be real; the model can never mark anything "evidenced" and never scores or decides.

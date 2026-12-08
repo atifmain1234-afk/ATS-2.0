@@ -197,7 +197,7 @@ export default function Home() {
                 <li><Chip tone="ok">Cached demo</Chip> Sample batch, scorecards, forensic reports and comparison. Works offline.</li>
                 <li><Chip tone="ok">Live</Chip> PDF parsing (in your browser) and the GitHub forensic engine for any public repository.</li>
                 <li><Chip>Optional</Chip> Gemini for claim extraction and questions. Off unless a server key is set. Rules are used otherwise.</li>
-                <li><Chip>Not built</Chip> Shared database, user login, DOCX and OCR. See the README.</li>
+                <li><Chip>Organizations</Chip> Shared database, staff sign-in, private resume storage and persisted evaluations live under Organization sign-in. DOCX and OCR are not built; see the README.</li>
               </ul>
             </section>
           </>

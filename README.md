@@ -3,7 +3,7 @@
 **Hackathon:** Campus & Industries | Build Smarter Ecosystems
 **Selected verticals:** Campus (student placement audits, faculty recruitment) and Industry (corporate hiring), served by one shared engine with two templates.
 
-**Live app:** _add your deployed URL here_  ·  **Repository:** _add your public GitHub URL here_
+**Live app:** https://ats-2-0.vercel.app  ·  **Repository:** https://github.com/atifmain1234-afk/ATS-2.0
 
 > **Judges: open the app and click "Load Sample Hiring Batch".** The full workflow runs on fictional cached data with no API keys and no network.
 
@@ -43,7 +43,7 @@ Browser (Next.js App Router, React)             Server (Next.js route handlers)
  Data store boundary (browser storage)           Validation: Zod, URL allow-list, size/request/time budgets, rate limit
 ```
 
-**Organization workspaces (Milestone 2):** server components and server actions under `app/orgs/[orgId]/` talk to Supabase as the signed-in user (RLS applies to every query). Resumes upload from the browser straight to a private Storage bucket at a path the server registered; the server then verifies, parses (pdfjs, per page) and evaluates them. Details: `docs/ARCHITECTURE.md`.
+**Organization workspaces:** server components and server actions under `app/orgs/[orgId]/` talk to Supabase as the signed-in user (RLS applies to every query). Resumes upload from the browser straight to a private Storage bucket at a path the server registered; the server then verifies, parses (pdfjs, per page), evaluates, signs the result and records it through a database function that re-validates it. Details: `docs/ARCHITECTURE.md`.
 
 Key modules: `lib/engine/evaluate.ts` (shared deterministic scoring), `lib/ingest/` (server PDF parsing and structured extraction with page references), `lib/recruitment/` (ingestion, evaluation and data-access services), `lib/github.ts` (hardened GitHub client), `lib/verify.ts` (claim verification and citation validation), `lib/ai.ts` (Gemini, Zod, injection-safe prompts), `lib/scoring.ts` and `lib/rubrics.ts` (deterministic scoring and rubric validation), `lib/store.ts` (data-access boundary), `lib/sample.ts` (synthetic demo data).
 
@@ -66,6 +66,9 @@ Next.js 16 (App Router, `proxy.ts`) · React 19 · TypeScript · Tailwind CSS ·
 | Secrets | `GITHUB_TOKEN` and `GEMINI_API_KEY` are server-side only. The Supabase secret key is not used at all. Gemini key is sent in a header, not a URL. `.env*` is git-ignored. |
 | Candidate documents | Private `resumes` bucket (5 MB, PDF only). Object paths start with the organization id and are fixed by a registered document row; the storage policy accepts uploads only at such a path, only from uploader roles of that organization. Files are opened through 60-second signed URLs issued after a server-side membership check. The server re-checks size, SHA-256 and PDF signature before parsing. |
 | Recruitment data | Vacancies, rubric versions, candidates, documents, applications, evaluations, assessments and decisions are organization-owned with RLS per role. Composite foreign keys stop any row from referencing another organization's data. Rubric versions, evaluations, assessments and decisions are append-only; an application's status changes only by recording a decision with a reason. |
+| Forged or altered results | Evaluations, forensic reports and AI notes can only be written through database functions that verify an HMAC-SHA256 signature (key generated inside the database, held by the server only), the caller's role, the rubric version, reviewer scores, evidence and recomputed totals. Staff calling the API directly cannot write or edit a computed result. |
+| Candidate data sent to AI | Name, email, phone and every link are removed before text goes to Gemini; replies are schema-validated, quotes must occur verbatim, and the model cannot mark anything as evidenced. Daily quotas per organization and per deployment are enforced in the database. |
+| Deletion and audit | Owners and admins delete candidates and files (files first; the operation aborts if storage removes fewer files than requested). Database triggers record who did what; exports are logged. |
 | Biased automation | No auto-rejection. AI-assistance signals are context only (no percentage, no deductions). Parser warnings are never penalised. |
 
 ## 8. Demo instructions
@@ -87,7 +90,10 @@ The sample batch contains four fictional candidates (Genuine Builder, Resume Inf
 | Staff accounts, organizations, members, roles, invitations | **Live Supabase** (when configured) |
 | Sample batch, scorecards, forensic reports, comparison | **Cached demonstration data** (no network) |
 | PDF/TXT resume parsing, profile extraction, scoring, rubric validation | **Live, in the browser** |
-| Forensic Lab and uploaded-resume repo analysis | **Live GitHub REST API** (needs GitHub availability; `GITHUB_TOKEN` recommended) |
+| Workspace resume ingestion, evaluations, reviewer scores, decisions, audit, export, deletion | **Live Supabase** (signed-in staff) |
+| Workspace GitHub forensic reports (pinned to a commit SHA) | **Live GitHub REST API**, stored; needs GitHub availability |
+| Workspace Gemini notes | **Optional live**; validated and stored; the workflow works without it |
+| Public demo Forensic Lab | **Live GitHub REST API** (needs GitHub availability; `GITHUB_TOKEN` recommended) |
 | Claim extraction and interview questions via Gemini | **Optional live**; deterministic rules when no key, on error, or on invalid output |
 
 ## 10. Setup
@@ -117,6 +123,7 @@ Without these variables the app runs as the public demo and the organization pag
 | `NEXT_PUBLIC_SUPABASE_URL` | Vercel + `.env.local` | No (public) | Supabase project URL |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Vercel + `.env.local` | No (public; RLS limits it) | Publishable key (`sb_publishable_...`). A legacy anon key is accepted via `NEXT_PUBLIC_SUPABASE_ANON_KEY`. |
 | `NEXT_PUBLIC_SITE_URL` | Vercel | No | Optional canonical URL for email links |
+| `EVALUATION_SIGNING_KEY` | Vercel (server only) | **Yes** | HMAC key shared with the database (generated there by migration); required to record evaluations, forensic reports and AI notes. Read once with `select value from private.app_secrets where name = 'evaluation_signing_key';` |
 | `GITHUB_TOKEN` | Vercel (server only) | **Yes** | Raises GitHub API limit. Read-only, public repositories. |
 | `GEMINI_API_KEY`, `GEMINI_MODEL`, `AI_ENABLED`, `AI_DAILY_CAP` | Vercel (server only) | Key: **Yes** | Optional AI assistance |
 
@@ -131,20 +138,24 @@ The Vitest suite (`npm test`) covers: the Milestone 2 workflow end to end throug
 - Public GitHub repositories only. A private or missing repo is reported as inaccessible, not as a negative signal.
 - Verification is heuristic static analysis of a bounded sample of files. It shows code exists, not authorship, quality, or that it runs. Its purpose is to direct human attention and interview questions.
 - Uploads: text-based PDF (the public demo also takes plain TXT). Scanned pages are flagged for manual entry; there is no OCR. Workspaces read the first 10 pages; the demo reads 8.
-- Workspace evaluations are written with the staff member's own session (no service-role key). A member with evaluate rights could write evaluation rows through the API directly; rows are attributed and recomputable. See `docs/DECISIONS.md`.
 - Deduplication is by email within an organization (phone when there is no email; identical files per vacancy). Two different people sharing one address would be merged; a recruiter can correct the email.
 - Faculty credentials (publications, employment) live outside GitHub and are marked Unable to Verify with the suggested source (Scopus, ORCID, experience letters).
-- The live GitHub path was tested against a mocked API and the real server for URL rejection. It was not exercised against live GitHub from the build sandbox because of network limits there. The Gemini path was tested with mocked responses only (no live key was used).
+- GitHub and Gemini credentials were validated on the production deployment (authentication, rate limit, pinned-commit retrieval, model availability, one schema-valid structured reply). The forensic and AI *workflows* are covered by tests with mocked services; a full run on a real candidate repository was not made, and no real candidate data is used.
+- Production sign-up still needs Confirm email, SMTP and leaked-password protection before real data (`docs/production-auth-plan.md`).
 - Scoring weights and thresholds are sensible defaults a human organization should tune.
 
 ## 14. Build status
 
-**Phase 1 (done; audited on the live deployment and hosted database, see `docs/phase1-audit.md`): authentication and multi-tenant organizations.** Staff sign up and sign in with email and password (Supabase Auth, cookie sessions refreshed in `proxy.ts`). They create organizations, invite colleagues with single-use links, switch organizations, and manage five roles (Owner, Admin, Recruiter, Reviewer, Viewer). Every rule is enforced twice: server-side checks before each mutation, and Postgres row-level security. Tenant isolation is proven by automated tests with two organizations (`tests/db/`). Live analysis APIs require sign-in when accounts are enabled.
+All four milestones are built and deployed; actual results are in `docs/PROJECT_STATE.md`.
 
-**Milestone 2 (Phases 2–4): core recruitment engine.** In an organization workspace, staff create vacancies (Corporate) or positions and placement drives (Campus) with versioned 100-point rubrics, upload resume batches to private storage, review server-extracted details with page references (scanned or multi-column pages are flagged, never penalised), correct them by hand, and get deterministic, explainable scorecards. Criteria are scored, not available (excluded rather than zero), or pending (a reviewer's score, or an integration). Rankings and comparisons only use evaluations on the same rubric version. Reviewers score human-assessed criteria; people record hiring decisions with reasons; everything keeps its history. GitHub verification and Gemini are marked “pending integration” until Milestone 3. Status and test results: `docs/PROJECT_STATE.md`.
+- **Foundation:** staff sign-up and sign-in, organizations (Corporate / Campus), five roles, single-use invitations, row-level security proven with two organizations. Every rule is enforced in the server and again in Postgres.
+- **Core engine:** vacancies and placement drives with immutable 100-point rubric versions; bulk PDF upload to private storage; server extraction with page references (scanned or multi-column pages flagged, never penalised); manual corrections; deterministic, explainable scorecards where missing evidence is excluded rather than scored as zero; reviewer scores; human decisions with reasons and history.
+- **Integrity:** computed results are signed and validated by the database; rankings need at least 50% evidence coverage and comparisons are like-for-like.
+- **Intelligence:** GitHub forensic reports pinned to a commit, Gemini assistance with redaction and validation, candidate search, export, audit log, deletion, and campus insights.
+- **Verification:** 295 automated tests (real migrations on PGlite), two rolled-back hosted checks (28 and 14 checks), live credential diagnostics, production build with and without Supabase variables.
 
-**Not built yet:** GitHub forensic verification and Gemini inside workspaces (Milestone 3), audit log page, search and pagination, export, deleting candidates and their files, DOCX and OCR.
+**Not built:** OCR, DOCX, multi-repository analysis per request, email-based candidate communication.
 
 ## 15. Roadmap
 
-See `docs/ROADMAP.md`. Next: Milestone 3 (GitHub forensics and Gemini in workspaces, recruiter workflows), then Milestone 4 (campus analytics on persisted data, production auth hardening, end-to-end tests).
+See `docs/ROADMAP.md`. Next: manual browser acceptance tests, then production auth hardening (Confirm email, SMTP) before any real candidate data.

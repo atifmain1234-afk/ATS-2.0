@@ -66,7 +66,7 @@ export interface GenerateOptions {
 }
 
 /**
- * One Gemini call. Server-side key in a header, 12 s timeout, one retry on 429/5xx, schema-constrained JSON.
+ * One Gemini call. Server-side key in a header, 25 s timeout, one retry on 429/5xx, schema-constrained JSON.
  * Returns null on any failure so callers fall back to deterministic results; nothing is ever invented.
  */
 export async function generate(userPrompt: string, opts: GenerateOptions = {}): Promise<string | null> {
@@ -76,7 +76,7 @@ export async function generate(userPrompt: string, opts: GenerateOptions = {}): 
   const model = geminiModel();
   for (let attempt = 0; attempt < 2; attempt++) {
     const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 12_000);
+    const t = setTimeout(() => ctl.abort(), 25_000);
     try {
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
