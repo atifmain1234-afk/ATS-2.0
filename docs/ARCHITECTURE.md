@@ -91,6 +91,25 @@ anything. Storage bucket `resumes`: private, 5 MB, `application/pdf`; files remo
 - Claims are decomposed into concept parts (F7); "Contradicted" only when the claim names this repository (F3);
   no authorship or AI-assistance indicators are stored (F6). A private, missing or rate-limited repository is
   recorded as unavailable and is never a negative signal.
+- `forensics-2.0.0`: each claim is matched to the aspects it names (`ASPECTS` in `lib/verify.ts`). Imports,
+  comments, dependency manifests, documentation and file names are never implementation evidence; generic
+  patterns give at most partial support; a citation ledger stops one excerpt supporting unrelated aspects.
+  No readable source files → "Unable to Verify"; "Not Found" needs meaningful inspection of a complete tree.
+- Repository relationship (`lib/claims.ts repoRelations`): personal, collaborative, fork_or_tutorial,
+  third_party or unclear, from resume wording, the GitHub fork flag and owner. Only personal and collaborative
+  repositories feed scores (`forensicInput`); a recruiter can change the relationship, which re-queues scoring.
+
+## Automatic processing (`lib/recruitment/pipeline.ts`, `app/orgs/[orgId]/pipeline-actions.ts`)
+
+- `public.processing_jobs` (one per document/application; RLS: members read, owner/admin/recruiter write).
+  Stages: queued → reading → verifying → scoring → notes → ready | attention | partial.
+- Workers claim jobs with a lease (`locked_until`, 150 s) and every write is conditional on `generation`,
+  so a superseded or expired worker can never overwrite newer state. Transient failures retry with backoff
+  (15 s × 4ⁿ, 4 attempts); GitHub or Gemini outages end as "partial", never as a failed assessment.
+- Uploads, rubric changes and corrections enqueue or re-queue only the affected stages; reading notes are
+  linked to the evaluation's inputs hash and skipped when unchanged.
+- Execution: `after()` in the server action that enqueued the work (route `maxDuration` 300 s, 2 concurrent),
+  plus `resumeProcessing` when staff open the workspace or a vacancy. There is no scheduled worker.
 
 ## Gemini assistance (`lib/ai.ts`, `lib/ai-assist.ts`, `lib/recruitment/insights-service.ts`)
 
